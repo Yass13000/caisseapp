@@ -96,6 +96,9 @@ export const DeliveryModalCaisse = ({
   const [phone, setPhone] = useState('');
   const [additionalInfo, setAdditionalInfo] = useState('');
   const [fee, setFee] = useState<number>(0);
+  // Validation refusée : champs manquants en rouge + petite secousse de la fenêtre (elle reste ouverte)
+  const [missing, setMissing] = useState<{ name?: boolean; phone?: boolean; address?: boolean }>({});
+  const [shakeKey, setShakeKey] = useState(0);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -240,6 +243,7 @@ export const DeliveryModalCaisse = ({
   };
 
   const handleStartNewClient = () => {
+    setMissing({});
     setIsCreatingNew(true);
     setSelectedClientId(null);
     setPhone(dialPadValue);
@@ -254,6 +258,7 @@ export const DeliveryModalCaisse = ({
   };
 
   const handleSelectExistingClient = async (client: any) => {
+    setMissing({});
     setIsCreatingNew(false);
     setSelectedClientId(client.id);
     const fullName = (client.customer_name || `${client.first_name || ''} ${client.last_name || ''}`).trim();
@@ -383,6 +388,7 @@ export const DeliveryModalCaisse = ({
   };
 
   const handleSelectAddress = async (feature: any) => {
+    setMissing(m => ({ ...m, address: false }));
     setShowSuggestions(false);
     setIsCheckingDistance(true);
     setCalcStatus(null);
@@ -476,10 +482,21 @@ export const DeliveryModalCaisse = ({
   };
 
   const handleFinalize = async () => {
-    if (!streetName && !isEligible) return toast.error("Sélectionnez une adresse valide.", { duration: 1000 });
-    if (!name.trim()) return toast.error("Le nom du client est requis.", { duration: 1000 });
-
     const fullAddress = `${streetNumber.trim()} ${streetName.trim()}`.trim();
+    const nowMissing = {
+      name: !name.trim(),
+      phone: !phone.trim(),
+      address: !fullAddress || (!streetName && !isEligible),
+    };
+    if (nowMissing.name || nowMissing.phone || nowMissing.address) {
+      setMissing(nowMissing);
+      setShakeKey((k) => k + 1);
+      const labels = [nowMissing.name && 'le nom', nowMissing.phone && 'le téléphone', nowMissing.address && "l'adresse"].filter(Boolean);
+      toast.error(`Il manque ${labels.join(', ')}.`, { id: 'livraison-incomplete', duration: 1500 });
+      return;
+    }
+    setMissing({});
+
     const cleanPhone = phone.replace(/\s+/g, '');
     const cleanComplement = additionalInfo.trim();
     let finalClientId = selectedClientId;
@@ -558,6 +575,8 @@ export const DeliveryModalCaisse = ({
     onClose();
   };
 
+  useEffect(() => { if (!isOpen) { setMissing({}); } }, [isOpen]);
+
   if (!isOpen) return null;
 
   const isAddressError = !isEligible && calcStatus?.isError;
@@ -565,7 +584,13 @@ export const DeliveryModalCaisse = ({
   return createPortal(
     <div className="fixed inset-0 z-[999999] bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 font-helvetica select-none">
       
-      <div className="bg-white rounded-2xl w-full max-w-6xl h-[90vh] max-h-[720px] shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <style>{`@keyframes livraison-shake{0%,100%{transform:translateX(0)}15%{transform:translateX(-10px)}30%{transform:translateX(9px)}45%{transform:translateX(-7px)}60%{transform:translateX(5px)}75%{transform:translateX(-3px)}}
+        @keyframes livraison-flash{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}40%{box-shadow:0 0 0 4px rgba(239,68,68,.35)}}
+        .livraison-missing{border-color:#ef4444!important;background-color:#fef2f2!important;animation:livraison-flash .9s ease-out 1}`}</style>
+      <div
+        key={shakeKey}
+        style={shakeKey ? { animation: 'livraison-shake .45s ease-in-out' } : undefined}
+        className="bg-white rounded-2xl w-full max-w-6xl h-[90vh] max-h-[720px] shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         
         {/* HEADER MODALE */}
         <div className="bg-secondary p-3 flex justify-between items-center text-white shrink-0">
@@ -694,42 +719,42 @@ export const DeliveryModalCaisse = ({
 
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold text-gray-400 uppercase">Nom *</label>
+                      <label className={`text-[10px] font-bold uppercase ${missing.name ? 'text-red-500' : 'text-gray-400'}`}>Nom *</label>
                       <input 
                         type="text" 
                         value={name} 
-                        onChange={e => setName(e.target.value)} 
-                        className="w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 font-bold text-sm focus:border-primary focus:bg-white outline-none"
+                        onChange={e => { setName(e.target.value); if (missing.name) setMissing(m => ({ ...m, name: false })); }} 
+                        className={`${missing.name ? 'livraison-missing ' : ''}w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 font-bold text-sm focus:border-primary focus:bg-white outline-none`}
                         placeholder="Nom du client"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold text-gray-400 uppercase">Téléphone</label>
+                      <label className={`text-[10px] font-bold uppercase ${missing.phone ? 'text-red-500' : 'text-gray-400'}`}>Téléphone *</label>
                       <input 
                         type="tel" 
                         value={phone} 
-                        onChange={e => setPhone(e.target.value)} 
-                        className="w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 font-bold text-sm focus:border-primary focus:bg-white outline-none"
+                        onChange={e => { setPhone(e.target.value); if (missing.phone) setMissing(m => ({ ...m, phone: false })); }} 
+                        className={`${missing.phone ? 'livraison-missing ' : ''}w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 font-bold text-sm focus:border-primary focus:bg-white outline-none`}
                         placeholder="06..."
                       />
                     </div>
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-gray-400 uppercase">Adresse (Numéro + Rue)</label>
+                    <label className={`text-[10px] font-bold uppercase ${missing.address ? 'text-red-500' : 'text-gray-400'}`}>Adresse (Numéro + Rue) *</label>
                     <div className="flex gap-2">
                       <input 
                         placeholder="N°" 
                         value={streetNumber} 
-                        onChange={e => setStreetNumber(e.target.value)}
-                        className={`w-16 bg-gray-50 border font-bold text-center text-sm h-10 rounded-lg focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-700' : isAddressError ? 'border-red-500 bg-red-50 text-red-700' : 'border-gray-200'}`}
+                        onChange={e => { setStreetNumber(e.target.value); if (missing.address) setMissing(m => ({ ...m, address: false })); }}
+                        className={`${missing.address ? 'livraison-missing ' : ''}w-16 bg-gray-50 border font-bold text-center text-sm h-10 rounded-lg focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-700' : isAddressError ? 'border-red-500 bg-red-50 text-red-700' : 'border-gray-200'}`}
                       />
                       <div className="flex-1 relative">
                         <input 
                           placeholder="Tapez l'adresse..."
                           value={query}
-                          onChange={e => handleSearchAPI(e.target.value)}
-                          className={`w-full bg-gray-50 border h-10 rounded-lg px-3 font-bold text-sm focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-800' : isAddressError ? 'border-red-500 bg-red-50 text-red-800' : 'border-gray-200'}`}
+                          onChange={e => { handleSearchAPI(e.target.value); if (missing.address) setMissing(m => ({ ...m, address: false })); }}
+                          className={`${missing.address ? 'livraison-missing ' : ''}w-full bg-gray-50 border h-10 rounded-lg px-3 font-bold text-sm focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-800' : isAddressError ? 'border-red-500 bg-red-50 text-red-800' : 'border-gray-200'}`}
                         />
                         {isCheckingDistance && <Loader2 className="absolute right-3 top-2.5 w-4 h-4 animate-spin text-gray-400"/>}
                         
