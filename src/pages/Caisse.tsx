@@ -1424,6 +1424,21 @@ const Caisse = () => {
     toast.success(`Client ${data.name} enregistré !`);
   };
 
+  // Nom du client tapé dans l'en-tête du ticket (hors livraison) : garde les autres infos client
+  const setTicketClientName = (name: string) => {
+    const current = clientInfoRef.current || clientInfo;
+    let next: any;
+    if (current) {
+      next = { ...current, name };
+      const hasOther = String(next.phone || '').trim() || String(next.address || '').trim();
+      if (!name.trim() && !hasOther) next = null;
+    } else {
+      next = name.trim() ? { name, phone: '', address: '', additionalInfo: '', fee: 0 } : null;
+    }
+    clientInfoRef.current = next;
+    setClientInfo(next);
+  };
+
   const handleDeliveryModalClose = () => {
     const currentInfo = clientInfoRef.current || clientInfo;
     const hasValidClientInfo = currentInfo && currentInfo.name?.trim() && currentInfo.phone?.trim() && currentInfo.address?.trim();
@@ -2493,11 +2508,26 @@ const Caisse = () => {
           
           <div className="p-3 border-b border-gray-100 bg-gray-50 flex-shrink-0 flex justify-between items-center">
             <div className="flex flex-col">
-              <span className="font-black text-sm uppercase" style={{ color: themeColors.secondary }}>Ticket {loadedOrderId && `Borne`}</span>
-              {clientInfo?.name && (
-                <button onClick={() => setIsDeliveryModalOpen(true)} className="text-[10px] text-primary font-bold text-left hover:underline cursor-pointer">
-                  👤 {clientInfo.name}
-                </button>
+              {orderType === 'LIVRAISON' ? (
+                clientInfo?.name && (
+                  <button onClick={() => setIsDeliveryModalOpen(true)} className="text-[13px] text-primary font-black text-left hover:underline cursor-pointer">
+                    👤 {clientInfo.name}
+                  </button>
+                )
+              ) : (
+                // Sur place / à emporter : nom du client noté directement ici (imprimé sur le bon cuisine)
+                <input
+                  type="text"
+                  value={clientInfo?.name || ''}
+                  onChange={(e) => setTicketClientName(e.target.value)}
+                  onBlur={(e) => setTicketClientName(e.target.value.trim())}
+                  onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                  placeholder="+ Nom du client"
+                  maxLength={30}
+                  autoComplete="off"
+                  aria-label="Nom du client"
+                  className="w-[160px] bg-transparent border-b border-dashed border-gray-300 focus:border-solid focus:outline-none text-[14px] font-black text-primary placeholder:text-gray-400 placeholder:font-semibold py-0.5"
+                />
               )}
             </div>
             <span className="flex items-center gap-1.5 bg-gray-200 px-2.5 py-1 rounded-lg font-black text-xs" style={{ color: themeColors.secondary }}>
