@@ -1857,6 +1857,8 @@ const Caisse = () => {
     setIsProcessing(true);
     // Commande rouverte : différences à envoyer en cuisine (calculées avant de vider le ticket)
     const kitchenDelta = computeKitchenDelta();
+    // Impression en tâche de fond : la caisse est libérée sans attendre l'imprimante
+    let receiptPrint: Promise<void> = Promise.resolve();
 
     try {
       const sessionId = await ensureOpenSession();
@@ -1931,16 +1933,16 @@ const Caisse = () => {
           
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
           if (isAutoPrintReceiptEnabled && !isOffered) {
-            await generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+            receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
           
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
           if (isKitchenTicketEnabled && (!loadedOrderId || !loadedOrderFromCaisseRef.current)) {
-            setTimeout(async () => {
+            receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
-            }, 500);
+            }, 500));
           } else if (isKitchenTicketEnabled && kitchenDelta) {
-            setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500);
+            receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
           }
 
           showCustomerThanks(recordedTotal);
@@ -2035,16 +2037,16 @@ const Caisse = () => {
 
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
         if (isAutoPrintReceiptEnabled && !isOffered) {
-          await generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+          receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
         }
         
         const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
         if (isKitchenTicketEnabled && (!loadedOrderId || !loadedOrderFromCaisseRef.current)) {
-          setTimeout(async () => {
+          receiptPrint.finally(() => setTimeout(async () => {
             await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
-          }, 500);
+          }, 500));
         } else if (isKitchenTicketEnabled && kitchenDelta) {
-          setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500);
+          receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
         }
 
         showCustomerThanks(recordedTotal);
@@ -2086,16 +2088,16 @@ const Caisse = () => {
           
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
           if (isAutoPrintReceiptEnabled && !isOffered) {
-            await generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+            receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
 
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
           if (isKitchenTicketEnabled && (!loadedOrderId || !loadedOrderFromCaisseRef.current)) {
-            setTimeout(async () => {
+            receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
-            }, 500);
+            }, 500));
           } else if (isKitchenTicketEnabled && kitchenDelta) {
-            setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500);
+            receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
           }
           
           showCustomerThanks(recordedTotal);
@@ -2138,6 +2140,8 @@ const Caisse = () => {
     setIsProcessing(true);
     // Commande rouverte : différences à envoyer en cuisine (calculées avant de vider le ticket)
     const kitchenDelta = computeKitchenDelta();
+    // Impression en tâche de fond : la caisse est libérée sans attendre l'imprimante
+    let receiptPrint: Promise<void> = Promise.resolve();
 
     try {
       const sessionId = await ensureOpenSession();
@@ -2197,11 +2201,11 @@ const Caisse = () => {
           
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
           if (isKitchenTicketEnabled && !loadedOrderId) {
-            setTimeout(async () => {
+            receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
-            }, 500);
+            }, 500));
           } else if (isKitchenTicketEnabled && kitchenDelta) {
-            setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500);
+            receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
           }
 
           clearCart();
@@ -2289,7 +2293,7 @@ const Caisse = () => {
         if (deliveryPay && getSecureSetting('auto_print_receipt', 'true') !== 'false') {
           const note = deliveryPayNote(deliveryPay, finalTotal);
           const baseComment = orderPayload.comment ? `${orderPayload.comment} | ` : '';
-          await generateAndPrintReceipt(
+          receiptPrint = generateAndPrintReceipt(
             restaurantInfo, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
             cartState.items, subtotal, activeDeliveryFee, finalTotal, 0,
             { ...(effectiveClient || {}), comment: `${baseComment}${note}` }, optionGroupMapping
@@ -2298,11 +2302,11 @@ const Caisse = () => {
         
         const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
         if (isKitchenTicketEnabled && !loadedOrderId) {
-          setTimeout(async () => {
+          receiptPrint.finally(() => setTimeout(async () => {
             await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
-          }, 500);
+          }, 500));
         } else if (isKitchenTicketEnabled && kitchenDelta) {
-          setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500);
+          receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
         }
 
         clearCart();

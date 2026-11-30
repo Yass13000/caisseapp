@@ -1007,7 +1007,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         
         setIsProcessing(false);
         onCloseRef.current();
-    }, 150);
+    }, 0); // 0 : laisse juste passer le dernier rendu (dernier choix bien pris en compte), sans attente visible
   }, [isProcessing, allSubGroups, product, ingredients, removedIngredientIds]);
 
   const handleNextStep = useCallback(() => {
