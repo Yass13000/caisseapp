@@ -1264,7 +1264,60 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
     return t;
   }, [product.price, product.base_price, product.original_base_price, stepSelections, allSubGroups, activeSteps, isSoloMode, defaultType, soloDiscount]);
 
-  if (isLoading || activeSteps.length === 0 || !activeSteps[currentStep]) return null;
+  // Chargement terminé mais aucune étape à afficher et pas de choix Seul / Menu possible
+  // (ex. erreur réseau) : on referme proprement au lieu de rester ouvert « invisible »,
+  // sinon un nouvel appui sur le même produit ne faisait plus rien.
+  const nothingToShow = !isLoading && activeSteps.length === 0 && !isCategoryMenu;
+  useEffect(() => {
+    if (nothingToShow) onCloseRef.current();
+  }, [nothingToShow]);
+
+  if (isLoading || nothingToShow) return null;
+
+  // Produit « Seul / Menu » dont toutes les options sont réservées au menu (ex. riz, salades
+  // en « Seul » par défaut) : il n'y a aucune étape en Seul, mais la fenêtre doit quand même
+  // s'afficher pour choisir Seul ou Menu et valider.
+  if (activeSteps.length === 0) {
+    const soloName = formatProductName(product.name, isSoloMode, isCategoryMenu);
+    return createPortal(
+      <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-md flex items-center justify-center font-helvetica p-4 select-none">
+        <div className="bg-white rounded-3xl shadow-2xl w-full max-w-[560px] p-8 flex flex-col gap-7">
+          <h2 className="text-2xl font-black text-secondary uppercase tracking-widest text-center">{soloName}</h2>
+          <div className="flex bg-gray-100 p-1.5 rounded-2xl border border-gray-200">
+            <button
+              type="button"
+              onClick={() => handleToggleSoloMode(true)}
+              className={`flex-1 py-5 rounded-xl font-black text-lg uppercase tracking-wider transition-all cursor-pointer ${isSoloMode ? 'bg-amber-500 text-white shadow-md' : 'text-gray-600'}`}
+            >
+              Seul
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleSoloMode(false)}
+              className={`flex-1 py-5 rounded-xl font-black text-lg uppercase tracking-wider transition-all cursor-pointer ${!isSoloMode ? 'bg-[#04B855] text-white shadow-md' : 'text-gray-600'}`}
+            >
+              Menu
+            </button>
+          </div>
+          <div className="text-center">
+            <p className="text-gray-400 font-bold text-xs uppercase">Total Produit</p>
+            <p className="text-4xl font-black text-primary">{total.toFixed(2)} €</p>
+          </div>
+          <div className="flex gap-3">
+            <button type="button" onClick={onClose} className="flex-1 bg-red-500 text-white font-black py-4 rounded-xl uppercase tracking-wider active:scale-95 transition-transform cursor-pointer">
+              Annuler
+            </button>
+            <button type="button" onClick={() => compileFinalOptionsAndSubmit()} className="flex-[2] bg-[#04B855] text-white font-black py-4 rounded-xl uppercase tracking-wider shadow-lg active:scale-95 transition-transform cursor-pointer">
+              Valider
+            </button>
+          </div>
+        </div>
+      </div>,
+      document.body
+    );
+  }
+
+  if (!activeSteps[currentStep]) return null;
 
   const stepData = activeSteps[currentStep];
   const currentSels = stepSelections[stepData.id] || [];

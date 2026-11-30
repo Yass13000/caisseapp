@@ -898,6 +898,8 @@ const Caisse = () => {
 
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [isOptionsModalOpen, setIsOptionsModalOpen] = useState(false);
+  // Change à chaque ouverture : la fenêtre d'options repart toujours de zéro (même produit retapé)
+  const [optionsModalSeq, setOptionsModalSeq] = useState(0);
   const [isVariantsModalOpen, setIsVariantsModalOpen] = useState(false);
   const [selectedProductForVariants, setSelectedProductForVariants] = useState<Product | null>(null);
   
@@ -1666,7 +1668,7 @@ const Caisse = () => {
       if (hasOptions) {
         setSelectedProduct(product);
         setInitialSelections(null);
-        setIsOptionsModalOpen(true);
+        setOptionsModalSeq(n => n + 1); setIsOptionsModalOpen(true);
       } else {
         const uniqueId = `${product.id}-no-opts`;
         addToCart({ id: uniqueId, product, quantity: 1, cartKey: uniqueId, customKey: uniqueId } as any);
@@ -2577,7 +2579,7 @@ const Caisse = () => {
                       setSelectedProduct(fullProduct);
                       setInitialSelections(rawSelections || flatOptions || null);
                       
-                      setIsOptionsModalOpen(true);
+                      setOptionsModalSeq(n => n + 1); setIsOptionsModalOpen(true);
                       lastClickRef.current = { id: '', time: 0 };
                     } else {
                       lastClickRef.current = { id: itemKey, time: now };
@@ -2864,6 +2866,7 @@ const Caisse = () => {
 
       {isOptionsModalOpen && selectedProduct && (
         <OptionsModal 
+          key={optionsModalSeq}
           product={selectedProduct} 
           initialSelections={initialSelections}
           onClose={() => { 
@@ -2908,7 +2911,7 @@ const Caisse = () => {
               if (hasOptions) {
                 setSelectedProduct(variantProduct); 
                 setInitialSelections(null);
-                setIsOptionsModalOpen(true); 
+                setOptionsModalSeq(n => n + 1); setIsOptionsModalOpen(true); 
               } else {
                 const uniqueKey = `${variantProductId}-no-opts`;
                 addToCart({ 
@@ -2922,7 +2925,7 @@ const Caisse = () => {
             } catch (err) {
               setSelectedProduct(variantProduct); 
               setInitialSelections(null);
-              setIsOptionsModalOpen(true); 
+              setOptionsModalSeq(n => n + 1); setIsOptionsModalOpen(true); 
             }
           }} 
           directSubOptions={[]} 
