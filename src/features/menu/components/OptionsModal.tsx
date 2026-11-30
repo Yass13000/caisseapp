@@ -2,6 +2,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
+import {
+  getOptionsSnapshot, snapshotRules, snapshotProductSubGroups, snapshotIngredients,
+  snapshotOptionSubGroups, snapshotGroupProducts
+} from '@/features/menu/optionsPreload';
 
 export interface CustomizationOption { 
   id: number | string; 
@@ -312,7 +316,27 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         const catId = product?.category_id ?? product?.product?.category_id;
         const catName = product?.category ?? product?.product?.category;
 
-        if (catId) {
+        // Options préchargées en mémoire (ouverture instantanée) ; sinon requêtes réseau
+        const snap = getOptionsSnapshot(activeRestoId);
+        let categoryFromCache = false;
+        if (snap) {
+          const applyCat = (c: any) => {
+            categoryIsMenu = c.is_menu === true || String(c.is_menu).toLowerCase() === 'true';
+            categorySoloDiscount = Number(c.solo_discount_price) || 0;
+            categoryDefaultType = String(c.default_type || 'menu').toLowerCase().trim();
+          };
+          const byId = catId ? snap.categories.find((c: any) => String(c.id) === String(catId)) : null;
+          if (byId) applyCat(byId);
+          if (!categoryIsMenu && catName) {
+            const n = String(catName).trim().toLowerCase();
+            const byName = snap.categories.find((c: any) => String(c.name || '').toLowerCase() === n);
+            if (byName) { applyCat(byName); categoryFromCache = true; }
+          } else {
+            categoryFromCache = true;
+          }
+        }
+
+        if (!categoryFromCache && catId) {
           const { data: catRes } = await supabase
             .from('categories')
             .select('is_menu, solo_discount_price, default_type')
@@ -325,7 +349,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
           }
         }
 
-        if (!categoryIsMenu && catName) {
+        if (!categoryFromCache && !categoryIsMenu && catName) {
           let catQuery = supabase
             .from('categories')
             .select('is_menu, solo_discount_price, default_type')
@@ -377,7 +401,11 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
           isSoloModeRef.current = shouldBeSolo;
         }
 
-        const [baseRes, subProdRes, ingRes] = await Promise.all([
+        const [baseRes, subProdRes, ingRes] = snap ? [
+          { data: snapshotRules(snap, realProductId) },
+          { data: snapshotProductSubGroups(snap, realProductId) },
+          { data: snapshotIngredients(snap, realProductId) },
+        ] as any[] : await Promise.all([
           supabase
             .from('product_option_groups')
             .select(`id, min_choices, max_choices, step_order, free_choices_count, is_menu, option_groups (id, name, allow_multiple, free_choices_count, is_menu, hide_if_solo, target_category_name, target_subcategory_id, product_overrides, excluded_product_ids, option_group_links ( sort_order, options ( id, name, price, image_url, is_available, description ) ))`)
@@ -444,7 +472,9 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
 
             let fetchedProds: any[] = [];
 
-            if (targetSubcatId) {
+            if (snap) {
+              fetchedProds = snapshotGroupProducts(snap, targetSubcatId, targetCatName);
+            } else if (targetSubcatId) {
               const { data: dynProds } = await supabase
                 .from('product')
                 .select('id, name, price, image, description, is_available, sort_order')
@@ -546,7 +576,9 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         let subGroupsData: any[] = subProdRes.data || [];
 
         const optArray = Array.from(optionIds).map(cleanId).filter(Boolean);
-        if (optArray.length > 0) {
+        if (optArray.length > 0 && snap) {
+            subGroupsData = [...subGroupsData, ...snapshotOptionSubGroups(snap, optArray)];
+        } else if (optArray.length > 0) {
             const { data: sgOpt } = await supabase
               .from('sub_option_groups')
               .select(`id, name, min_choices, max_choices, free_choices_count, sort_order, option_id, product_id, import_product_id, is_menu, sub_option_choices ( id, name, price, is_available, sort_order )`)

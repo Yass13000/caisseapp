@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, ChevronLeft } from 'lucide-react';
-import { supabase } from '@/lib/supabaseClient';
+import { supabase, getActiveRestaurantId } from '@/lib/supabaseClient';
+import { getOptionsSnapshot, snapshotVariants } from '@/features/menu/optionsPreload';
 
 interface ProductVariant {
   id: string;
@@ -60,14 +61,18 @@ const ProductVariantsModal: React.FC<ProductVariantsModalProps> = ({
       setLoading(false);
       return;
     }
-    setLoading(true);
+    // Variantes préchargées en mémoire par la caisse : pas d'attente réseau
+    const snap = getOptionsSnapshot((product as any).restaurant_id || getActiveRestaurantId());
+    if (!snap) setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from('product_variants')
-        .select('*')
-        .eq('product_id', product.id)
-        .eq('available', true)
-        .order('price', { ascending: true });
+      const { data, error } = snap
+        ? { data: snapshotVariants(snap, product.id), error: null }
+        : await supabase
+          .from('product_variants')
+          .select('*')
+          .eq('product_id', product.id)
+          .eq('available', true)
+          .order('price', { ascending: true });
 
       if (error) {
         setVariants([]);

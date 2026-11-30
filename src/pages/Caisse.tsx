@@ -26,6 +26,7 @@ import {
 // Composants
 import ProductCard from '@/features/menu/components/ProductCard';
 import OptionsModal from '@/features/menu/components/OptionsModal';
+import { preloadOptions, getOptionsSnapshot, snapshotVariants, snapshotHasCustomization } from '@/features/menu/optionsPreload';
 import ProductVariantsModal from '@/components/ProductVariantsModal';
 // Grandes fenêtres chargées à leur première ouverture : l'écran de caisse démarre plus léger
 const OrderTrackerModal = React.lazy(() => import('@/components/OrderTrackerModal'));
@@ -1278,6 +1279,8 @@ const Caisse = () => {
 
     if (productsResponse.data) {
       setMenuData(productsResponse.data as Product[]);
+      // Options de tous les produits mises en mémoire en tâche de fond : ouverture instantanée au clic
+      preloadOptions(activeRestoId);
       
       const visibleProducts = productsResponse.data.filter((p: any) => p.hide_on_kiosk !== true && p.category?.toLowerCase() !== 'ingredients');
       const activeCategoryNames = new Set<string>();
@@ -1304,6 +1307,12 @@ const Caisse = () => {
       if (!selectedCategory && finalCategories.length > 0) setSelectedCategory(finalCategories[0].name);
     }
   };
+
+  // Les options préchargées sont rafraîchies régulièrement (changements faits depuis l'admin)
+  useEffect(() => {
+    const timer = window.setInterval(() => preloadOptions(getActiveRestaurantId()), 2 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const handleRefreshData = async () => {
     const activeRestoId = getActiveRestaurantId();
@@ -1657,14 +1666,20 @@ const Caisse = () => {
   const handleSelectProduct = async (product: Product) => {
     if (!product.is_available) { customToast("Produit indisponible", "error"); return; }
     try {
-      const { data: variants } = await supabase.from('product_variants').select('*').eq('product_id', product.id).eq('available', true);
+      // Options préchargées : aucune requête réseau avant d'ouvrir la fenêtre
+      const snap = getOptionsSnapshot((product as any).restaurant_id || getActiveRestaurantId());
+      const variants = snap
+        ? snapshotVariants(snap, extractRealProductId(product.id))
+        : (await supabase.from('product_variants').select('*').eq('product_id', product.id).eq('available', true)).data;
       if (variants && variants.length > 0) {
         setSelectedProductForVariants(product);
         setIsVariantsModalOpen(true);
         return;
       }
 
-      const hasOptions = await checkHasCustomization(product.id);
+      const hasOptions = snap
+        ? snapshotHasCustomization(snap, extractRealProductId(product.id))
+        : await checkHasCustomization(product.id);
       if (hasOptions) {
         setSelectedProduct(product);
         setInitialSelections(null);
