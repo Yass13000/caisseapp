@@ -340,11 +340,6 @@ const IdleView = ({ brand, glass }: { brand: CustomerDisplayBrand | null; glass:
     >
       <Logo brand={brand} size="min(42vh, 40vw)" maxWidth="80vw" />
     </motion.div>
-    {brand?.name && (
-      <h1 className="text-center font-black uppercase tracking-[0.08em] leading-none text-[clamp(2.5rem,7vw,7rem)] drop-shadow-[0_4px_24px_rgba(0,0,0,0.25)]">
-        {brand.name}
-      </h1>
-    )}
   </motion.div>
 );
 
