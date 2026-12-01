@@ -21,6 +21,7 @@ import {
   buildZReportHtml,
   buildReceiptHtml,
 } from '../../electron/printing/ticketTemplates.js';
+import { resolvePaperWidthMm } from '../../electron/printing/paperWidth.js';
 
 type Found = { id: string; type: 'usb' | 'network'; model?: string; ip?: string; port?: number; permission?: boolean; label: string };
 type Result = { success: boolean; error?: string; printerName?: string; [k: string]: unknown };
@@ -251,13 +252,19 @@ const printOn = async (target: Found, html: string, widthMm: string, copies: num
 
 const printSingle = async (orderData: any, desiredPrinterName?: string, forcedRole?: string | null): Promise<Result> => {
   const settings = settingsView();
-  const widthMm = String(settings.receipt_width || '72');
   const rawType = String(orderData.orderType || orderData.type || '').toUpperCase();
   const isKitchen = rawType.includes('CUISINE');
   const isReport = rawType.includes('RAPPORT') || rawType === 'Z' || rawType === 'X'
     || orderData.totalSales !== undefined || orderData.sessionId !== undefined;
   const isDriverSettlement = orderData.type === 'DRIVER_SETTLEMENT' || String(orderData.title || '').toUpperCase().includes('LIVREUR');
   const role = forcedRole || ((isReport || isDriverSettlement) ? 'rapports' : (isKitchen ? 'cuisine' : 'caisse'));
+
+  // Imprimante d'abord : la largeur du ticket vient de son modèle (58 / 80 mm), plus d'un réglage
+  const isDeliveryTicket = !isKitchen && !isReport && !isDriverSettlement && rawType.includes('LIVRAISON');
+  const deliveryName = isDeliveryTicket ? String(settings.imprimante_livraison || '').trim() : '';
+  const target = (deliveryName && (await resolveTarget(deliveryName, 'livraison'))) || (await resolveTarget(desiredPrinterName, role));
+  if (!target) return { success: false, error: 'Aucune imprimante trouvée (USB ou réseau)' };
+  const widthMm = resolvePaperWidthMm([target.model, target.label], settings.receipt_width);
 
   const html = isDriverSettlement ? buildDriverSettlementHtml(orderData, widthMm)
     : isReport ? buildZReportHtml(orderData, widthMm)
@@ -271,10 +278,6 @@ const printSingle = async (orderData: any, desiredPrinterName?: string, forcedRo
     copies = Math.max(1, Math.min(5, Number(raw) || 1));
   }
 
-  const isDeliveryTicket = !isKitchen && !isReport && !isDriverSettlement && rawType.includes('LIVRAISON');
-  const deliveryName = isDeliveryTicket ? String(settings.imprimante_livraison || '').trim() : '';
-  const target = (deliveryName && (await resolveTarget(deliveryName, 'livraison'))) || (await resolveTarget(desiredPrinterName, role));
-  if (!target) return { success: false, error: 'Aucune imprimante trouvée (USB ou réseau)' };
   return printOn(target, html, widthMm, copies);
 };
 
@@ -449,7 +452,7 @@ const printTest = async (printerName = '', mode: 'html' | 'raw' = 'raw', role = 
   if (!target) return { success: false, error: 'Aucune imprimante trouvée' };
   if (mode === 'html') {
     const html = `<div style="font:700 28px Arial;text-align:center;padding:12px 0">TEST CAISSE</div><div style="font:16px Arial;text-align:center">${escapeHtml(target.label)}<br>${new Date().toLocaleString('fr-FR')}</div>`;
-    const res = await printOn(target, html, String(getSetting('receipt_width', '72')), 1);
+    const res = await printOn(target, html, resolvePaperWidthMm([target.model, target.label], getSetting('receipt_width', undefined)), 1);
     recordPrint('Ticket test', res, target.label);
     return res;
   }

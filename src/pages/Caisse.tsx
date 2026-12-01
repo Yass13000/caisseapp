@@ -3234,6 +3234,7 @@ const Caisse = () => {
           restaurantName={restaurantName}
           restaurantLogo={restaurantLogo}
           logoBackground={themeColors.secondary}
+          defaultOrderType={getDefaultOrderType()}
         />
       )}
       </React.Suspense>

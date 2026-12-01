@@ -141,9 +141,11 @@ function buildKitchenHtml(orderData, widthMm = '72') {
   const settings = env.readSettings();
   const bodyWidth = getSafePrintableWidth(widthMm);
 
-  const fontScale = settings.kitchen_font_scale || 'normal';
-  const invertedHeader = settings.kitchen_inverted_header !== 'false' && settings.kitchen_inverted_header !== false;
-  const highlightMultiQty = settings.highlight_multi_qty !== 'false' && settings.highlight_multi_qty !== false;
+  // Mise en page automatique (plus de réglage) : texte lisible de loin sur 80 mm,
+  // taille normale sur 58 mm ; nom du produit en bandeau noir ; quantités multiples en évidence.
+  const fontScale = Number(widthMm) > 60 ? 'large' : 'normal';
+  const invertedHeader = true;
+  const highlightMultiQty = true;
   const showPrices = settings.kitchen_show_prices === 'true' || settings.kitchen_show_prices === true;
 
   let itemFontSize = '15px';
@@ -597,18 +599,13 @@ async function buildReceiptHtml(orderData, widthMm = '72') {
 
   const is58mm = Number(widthMm) <= 60;
   const bodyWidth = getSafePrintableWidth(widthMm);
-  const highlightMultiQty = settings.highlight_multi_qty !== 'false' && settings.highlight_multi_qty !== false;
-  
-  let fontSize = is58mm ? '10px' : '12px';
-  let headerFontSize = is58mm ? '15px' : '17px';
-  if (settings.receipt_font_size === 'small') {
-    fontSize = '10px'; headerFontSize = '14px';
-  } else if (settings.receipt_font_size === 'large') {
-    fontSize = '13px'; headerFontSize = '19px';
-  }
+  // Mise en page automatique selon la largeur du papier (plus de réglage de taille ni de marge)
+  const highlightMultiQty = true;
+  const fontSize = is58mm ? '10px' : '12px';
+  const headerFontSize = is58mm ? '15px' : '17px';
 
   // 3 mm à gauche minimum : certains pilotes commencent la zone imprimable plus loin du bord
-  const bodyPadding = settings.receipt_margin_type === 'standard' ? '6px 3mm 6px 5mm' : '2px 2mm 2px 3mm';
+  const bodyPadding = '2px 2mm 2px 3mm';
 
   const showHeaderInfo = settings.show_header_info !== 'false';
   const showLogo = settings.show_logo !== 'false';

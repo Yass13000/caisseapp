@@ -8,6 +8,7 @@ import http from 'http';
 import { exec } from 'child_process';
 import { configureTicketTemplates, escapeHtml, parseOrderItems, buildKitchenHtml, buildDriverSettlementHtml, buildZReportHtml, buildReceiptHtml } from './ticketTemplates.js';
 import { printHtmlAsImage, VIRTUAL_PRINTER } from './rasterPrint.js';
+import { resolvePaperWidthMm, windowsPrinterTexts } from './paperWidth.js';
 
 const { BrowserWindow, app } = electron;
 
@@ -361,7 +362,6 @@ const PrinterManager = {
 
   async _printSingleWindow(orderData, desiredPrinterName, mainWindow, forcedRole = null) {
     const settings = readSettingsFile();
-    const widthMm = settings.receipt_width || '72';
     const rawType = String(orderData.orderType || orderData.type || '').toUpperCase();
     const isKitchen = rawType.includes('CUISINE');
     
@@ -375,6 +375,16 @@ const PrinterManager = {
     const isDriverSettlement = orderData.type === 'DRIVER_SETTLEMENT' || String(orderData.title || '').toUpperCase().includes('LIVREUR');
 
     const role = forcedRole || ((isReport || isDriverSettlement) ? 'rapports' : (isKitchen ? 'cuisine' : 'caisse'));
+
+    // Imprimante d'abord : la largeur du ticket vient de son modèle (58 / 80 mm), plus d'un réglage
+    // Ticket client d'une livraison : sur l'imprimante livraison si elle est réglée
+    const isDeliveryTicket = !isKitchen && !isReport && !isDriverSettlement && rawType.includes('LIVRAISON');
+    const deliveryPrinterName = isDeliveryTicket ? String(settings.imprimante_livraison || '').trim() : '';
+    const targetPrinter = deliveryPrinterName
+      ? ((await getTargetPrinter(deliveryPrinterName, mainWindow, 'livraison')) || (await getTargetPrinter(desiredPrinterName, mainWindow, role)))
+      : await getTargetPrinter(desiredPrinterName, mainWindow, role);
+    const deviceName = targetPrinter ? targetPrinter.name : '';
+    const widthMm = resolvePaperWidthMm(windowsPrinterTexts(targetPrinter), settings.receipt_width);
 
     let htmlContent = '';
     if (isDriverSettlement) {
@@ -393,14 +403,6 @@ const PrinterManager = {
       const rawCopies = isKitchen ? settings.receipt_copies_kitchen : settings.receipt_copies_client;
       copiesCount = Math.max(1, Math.min(5, Number(rawCopies) || 1));
     }
-
-    // Ticket client d'une livraison : sur l'imprimante livraison si elle est réglée
-    const isDeliveryTicket = !isKitchen && !isReport && !isDriverSettlement && rawType.includes('LIVRAISON');
-    const deliveryPrinterName = isDeliveryTicket ? String(settings.imprimante_livraison || '').trim() : '';
-    const targetPrinter = deliveryPrinterName
-      ? ((await getTargetPrinter(deliveryPrinterName, mainWindow, 'livraison')) || (await getTargetPrinter(desiredPrinterName, mainWindow, role)))
-      : await getTargetPrinter(desiredPrinterName, mainWindow, role);
-    const deviceName = targetPrinter ? targetPrinter.name : '';
 
     const runSinglePrintJob = () => new Promise(async (resolve) => {
       try {

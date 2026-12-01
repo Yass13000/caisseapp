@@ -20,6 +20,7 @@ import {
   StudioChoice, StudioKeypad, StudioInput, StudioNote, StudioSegmented, type StudioTone,
 } from '@/components/ui/studio';
 import pkg from '../../package.json';
+import { resolvePaperWidthMm, windowsPrinterTexts } from '../../electron/printing/paperWidth.js';
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -28,6 +29,8 @@ interface SettingsModalProps {
   restaurantName?: string;
   restaurantLogo?: string | null;
   logoBackground?: string;
+  /** Mode utilisé par la caisse (réglage de la caisse, sinon celui du restaurant) */
+  defaultOrderType?: string;
 }
 
 // Réglage gardé par l'exe Windows (fichier) ou le navigateur
@@ -54,30 +57,7 @@ const ORDER_TYPES = [
   { value: 'EMPORTER', label: 'Emporter' },
   { value: 'LIVRAISON', label: 'Livraison' },
 ];
-const WIDTHS = [
-  { value: '58', label: '58 mm' },
-  { value: '72', label: '80 mm standard' },
-  { value: '80', label: '80 mm plein' },
-];
-const FONT_SIZES = [
-  { value: 'small', label: 'Petite' },
-  { value: 'normal', label: 'Normale' },
-  { value: 'large', label: 'Grande' },
-];
-const MARGINS = [
-  { value: 'none', label: 'Sans marge' },
-  { value: 'standard', label: 'Standard' },
-];
 const COPIES = ['1', '2', '3', '4', '5'].map(v => ({ value: v, label: v }));
-const KITCHEN_SIZES = [
-  { value: 'normal', label: 'Normale' },
-  { value: 'large', label: 'Grande' },
-  { value: 'xlarge', label: 'Très grande' },
-];
-const KITCHEN_HEADERS = [
-  { value: 'true', label: 'Bandeau noir' },
-  { value: 'false', label: 'Encadré' },
-];
 const ROUTES = [
   { value: 'cuisine', label: 'Cuisine' },
   { value: 'caisse', label: 'Caisse' },
@@ -89,12 +69,13 @@ const labelOf = (list: { value: string; label: string }[], v: string) => list.fi
 type ChoiceSheet = { title: string; options: { value: string; label: string; detail?: string }[]; value: string; onPick: (v: string) => void; footer?: React.ReactNode };
 type TextSheet = { title: string; value: string; multiline?: boolean; onSave: (v: string) => void };
 
-const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantLogo, logoBackground }: SettingsModalProps) => {
+const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantLogo, logoBackground, defaultOrderType: effectiveOrderType }: SettingsModalProps) => {
   const [section, setSection] = useState<string | null>(null);
   const [showPairing, setShowPairing] = useState(false);
   const [logoTaps, setLogoTaps] = useState(0);
   const [, setStaffVersion] = useState(0);
   const [choiceSheet, setChoiceSheet] = useState<ChoiceSheet | null>(null);
+  const pickedPrinterRef = React.useRef('');
   const [textSheet, setTextSheet] = useState<TextSheet | null>(null);
   const [textDraft, setTextDraft] = useState('');
   const [systemConfirm, setSystemConfirm] = useState<null | 'close' | 'restart' | 'shutdown'>(null);
@@ -105,13 +86,12 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   const [newPinDraft, setNewPinDraft] = useState('');
 
   // --- Commandes ---
-  const [defaultOrderType, setDefaultOrderType] = useState(() => getSecureSetting('default_order_type', 'EMPORTER'));
+  const [defaultOrderType, setDefaultOrderType] = useState(() => effectiveOrderType || getSecureSetting('default_order_type', 'EMPORTER'));
 
   // --- Impression ---
   const [autoPrintReceipt, setAutoPrintReceipt] = useState(() => getSecureSetting('auto_print_receipt', 'true') !== 'false');
   const [printKitchenTicket, setPrintKitchenTicket] = useState(() => getSecureSetting('print_kitchen_ticket', 'true') !== 'false');
   const [printBorneKitchen, setPrintBorneKitchen] = useState(() => isBorneKitchenPrintEnabled());
-  const [receiptWidth, setReceiptWidth] = useState(() => getSecureSetting('receipt_width', '72'));
 
   const [availablePrinters, setAvailablePrinters] = useState<any[]>([]);
   const [caissePrinter, setCaissePrinter] = useState(getSecureSetting('imprimante_caisse', ''));
@@ -119,21 +99,17 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   const [reportsPrinter, setReportsPrinter] = useState(getSecureSetting('imprimante_rapports', ''));
   const [deliveryPrinter, setDeliveryPrinter] = useState(getSecureSetting('imprimante_livraison', ''));
 
-  const [fontSize, setFontSize] = useState(() => getSecureSetting('receipt_font_size', 'normal'));
-  const [marginType, setMarginType] = useState(() => getSecureSetting('receipt_margin_type', 'none'));
   const [copiesClient, setCopiesClient] = useState(() => String(getSecureSetting('receipt_copies_client', '1')));
   const [copiesKitchen, setCopiesKitchen] = useState(() => String(getSecureSetting('receipt_copies_kitchen', '1')));
 
   // --- Cuisine ---
-  const [kitchenFontScale, setKitchenFontScale] = useState(() => getSecureSetting('kitchen_font_scale', 'normal'));
-  const [kitchenInvertedHeader, setKitchenInvertedHeader] = useState(() => getSecureSetting('kitchen_inverted_header', 'true') !== 'false');
-  const [highlightMultiQty, setHighlightMultiQty] = useState(() => getSecureSetting('highlight_multi_qty', 'true') !== 'false');
   const [kitchenShowPrices, setKitchenShowPrices] = useState(() => getSecureSetting('kitchen_show_prices', 'false') === 'true');
 
   // --- Ticket client ---
   const [showLogo, setShowLogo] = useState(() => getSecureSetting('show_logo', 'true') !== 'false');
   const [showHeaderInfo, setShowHeaderInfo] = useState(() => getSecureSetting('show_header_info', 'true') !== 'false');
-  const [showTaxDetails, setShowTaxDetails] = useState(() => getSecureSetting('show_tax_details', 'false') === 'true');
+  // Même règle que le ticket imprimé (ticketTemplates.js) : affichée sauf si désactivée
+  const [showTaxDetails, setShowTaxDetails] = useState(() => String(getSecureSetting('show_tax_details', 'true')) !== 'false');
   const [showFooterMessage, setShowFooterMessage] = useState(() => getSecureSetting('show_footer_message', 'true') !== 'false');
   const [footerMessage, setFooterMessage] = useState(() => getSecureSetting('footer_custom_message', 'Merci de votre visite !\nA bientôt.'));
   const [showQrCode, setShowQrCode] = useState(() => getSecureSetting('show_qr_code', 'false') === 'true');
@@ -299,17 +275,30 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   // Choix d'une imprimante (Windows)
   const printerOptions = (emptyLabel: string) => [
     { value: '', label: emptyLabel },
-    ...availablePrinters.map(p => ({ value: p.name, label: p.name, detail: p.isDefault ? 'Imprimante système' : undefined })),
+    ...availablePrinters.map(p => ({
+      value: p.name,
+      label: p.name,
+      detail: [`${resolvePaperWidthMm(windowsPrinterTexts(p), getSecureSetting('receipt_width', undefined))} mm`, p.isDefault ? 'par défaut' : ''].filter(Boolean).join(' · '),
+    })),
   ];
-  const pickPrinter = (title: string, value: string, emptyLabel: string, key: string, setter: (v: string) => void, test?: { kitchen: boolean }) =>
-    openChoice(title, printerOptions(emptyLabel), value, save(key, setter), (
+  const pickPrinter = (title: string, value: string, emptyLabel: string, key: string, setter: (v: string) => void, test?: { kitchen: boolean }) => {
+    pickedPrinterRef.current = value || '';
+    openChoice(title, printerOptions(emptyLabel), value, (v) => { pickedPrinterRef.current = v; save(key, setter)(v); }, (
       <>
         <StudioButton onClick={() => fetchPrinters(true)}>Actualiser</StudioButton>
         {test
-          ? <StudioButton variant="primary" onClick={() => handleTestPrint(getSecureSetting(key, '') || undefined, test.kitchen)}>Test</StudioButton>
+          ? <StudioButton variant="primary" onClick={() => handleTestPrint(pickedPrinterRef.current || undefined, test.kitchen)}>Test</StudioButton>
           : <StudioButton variant="primary" onClick={() => setChoiceSheet(null)}>OK</StudioButton>}
       </>
     ));
+  };
+
+  // Largeur du papier détectée pour une imprimante Windows (même calcul qu'à l'impression)
+  const paperOf = (printerName: string) => {
+    const p = availablePrinters.find(x => x.name === printerName) || (!printerName ? availablePrinters.find(x => x.isDefault) : null);
+    return p ? `${resolvePaperWidthMm(windowsPrinterTexts(p), getSecureSetting('receipt_width', undefined))} mm` : '';
+  };
+  const printerValue = (name: string, empty: string) => [name || empty, paperOf(name)].filter(Boolean).join(' · ');
 
   // --- États affichés sur l'accueil ---
   const masterVisible = readStaffCache(getActiveRestaurantId())?.masterCodeDisabled !== true;
@@ -318,15 +307,20 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
 
   const sections: { id: string; title: string; status: string; tone: StudioTone }[] = [
     { id: 'impression', title: 'Impression', status: showCards ? 'Automatique' : (caissePrinter || 'Par défaut'), tone: 'ok' },
-    { id: 'tickets', title: 'Ticket client', status: labelOf(WIDTHS, receiptWidth), tone: 'idle' },
-    { id: 'cuisine', title: 'Cuisine', status: ({ normal: 'Texte normal', large: 'Grand texte', xlarge: 'Très grand texte' } as Record<string, string>)[kitchenFontScale] || 'Texte normal', tone: 'idle' },
+    { id: 'tickets', title: 'Ticket client', status: 'Mise en page auto', tone: 'idle' },
+    { id: 'cuisine', title: 'Cuisine', status: 'Mise en page auto', tone: 'idle' },
     { id: 'commandes', title: 'Commandes', status: labelOf(ORDER_TYPES, defaultOrderType), tone: 'idle' },
     { id: 'ecran', title: 'Écran client', status: displayOn ? 'Activé' : 'Désactivé', tone: displayOn ? 'ok' : 'idle' },
     { id: 'paiement', title: 'Paiement', status: soloReader ? (soloReader.name || 'Prêt') : 'Sans terminal', tone: soloReader ? 'ok' : 'idle' },
     ...(can('profils') ? [{ id: 'utilisateurs', title: 'Utilisateurs', status: 'Profils et droits', tone: 'idle' as StudioTone }] : []),
     ...(masterVisible ? [{ id: 'code', title: "Code d'accès", status: '••••', tone: 'idle' as StudioTone }] : []),
-    { id: 'maintenance', title: 'Maintenance', status: 'Redémarrer, éteindre', tone: 'idle' },
+    { id: 'maintenance', title: 'Maintenance', status: 'Association, système', tone: 'idle' },
   ];
+  // Actions système réellement disponibles (Windows : toutes ; Android : fermer l'appli)
+  const sysApi = (window as any).electronAPI || {};
+  const canRestart = typeof sysApi.restartPC === 'function';
+  const canShutdown = typeof sysApi.shutdownPC === 'function';
+  const canClose = typeof sysApi.closeApp === 'function';
   const current = sections.find(s => s.id === section) || null;
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const openSec = (id: string | null) => { setSection(id); scrollRef.current?.scrollTo({ top: 0 }); };
@@ -377,10 +371,12 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                 <StudioButton variant="primary" onClick={onClose}>Terminer</StudioButton>
               </header>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className={`grid gap-3 ${canRestart || canShutdown ? 'grid-cols-3' : canClose ? 'grid-cols-2' : 'grid-cols-1'}`}>
                 <StudioButton onClick={() => window.location.reload()}>Actualiser</StudioButton>
-                <StudioButton onClick={() => setSystemConfirm('restart')}>Redémarrer</StudioButton>
-                <StudioButton onClick={() => setSystemConfirm('shutdown')}>Éteindre</StudioButton>
+                {canRestart && <StudioButton onClick={() => setSystemConfirm('restart')}>Redémarrer</StudioButton>}
+                {canShutdown
+                  ? <StudioButton onClick={() => setSystemConfirm('shutdown')}>Éteindre</StudioButton>
+                  : canClose && <StudioButton onClick={() => setSystemConfirm('close')}>Fermer</StudioButton>}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -420,14 +416,14 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                     </PrinterCardsBoundary>
                   ) : (
                     <StudioCard>
-                      <StudioRow label="Ticket client" value={caissePrinter || 'Par défaut'}
+                      <StudioRow label="Ticket client" value={printerValue(caissePrinter, 'Par défaut')}
                         onClick={() => pickPrinter('Ticket client', caissePrinter, 'Imprimante par défaut', 'imprimante_caisse', setCaissePrinter, { kitchen: false })} />
-                      <StudioRow label="Bon cuisine" value={kitchenPrinter || 'Par défaut'}
+                      <StudioRow label="Bon cuisine" value={printerValue(kitchenPrinter || caissePrinter, 'Par défaut')}
                         onClick={() => pickPrinter('Bon cuisine', kitchenPrinter, 'Imprimante par défaut', 'imprimante_cuisine', setKitchenPrinter, { kitchen: true })} />
-                      <StudioRow label="Rapports X / Z" value={reportsPrinter || 'Comme le ticket'}
+                      <StudioRow label="Rapports X / Z" value={reportsPrinter ? printerValue(reportsPrinter, '') : 'Comme le ticket'}
                         onClick={() => pickPrinter('Rapports X / Z', reportsPrinter, 'Même que le ticket client', 'imprimante_rapports', setReportsPrinter)} />
-                      <StudioRow label="Livraison" value={deliveryPrinter || 'Comme la cuisine'}
-                        onClick={() => pickPrinter('Livraison', deliveryPrinter, 'Même que le bon cuisine', 'imprimante_livraison', setDeliveryPrinter)} />
+                      <StudioRow label="Livraison" value={deliveryPrinter ? printerValue(deliveryPrinter, '') : 'Comme le ticket'}
+                        onClick={() => pickPrinter('Livraison', deliveryPrinter, 'Même que le ticket client', 'imprimante_livraison', setDeliveryPrinter)} />
                     </StudioCard>
                   )}
 
@@ -449,12 +445,6 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
               {section === 'tickets' && (
                 <>
                   <StudioCard>
-                    <StudioRow label="Largeur du papier" value={labelOf(WIDTHS, receiptWidth)}
-                      onClick={() => openChoice('Largeur du papier', WIDTHS, receiptWidth, save('receipt_width', setReceiptWidth))} />
-                    <StudioRow label="Taille du texte" value={labelOf(FONT_SIZES, fontSize)}
-                      onClick={() => openChoice('Taille du texte', FONT_SIZES, fontSize, save('receipt_font_size', setFontSize))} />
-                    <StudioRow label="Marges" value={labelOf(MARGINS, marginType)}
-                      onClick={() => openChoice('Marges', MARGINS, marginType, save('receipt_margin_type', setMarginType))} />
                     <StudioRow label="Exemplaires" value={copiesClient}
                       onClick={() => openChoice('Exemplaires du ticket client', COPIES, copiesClient, save('receipt_copies_client', setCopiesClient))} />
                   </StudioCard>
@@ -483,16 +473,8 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
               {section === 'cuisine' && (
                 <>
                   <StudioCard>
-                    <StudioRow label="Taille du texte" value={labelOf(KITCHEN_SIZES, kitchenFontScale)}
-                      onClick={() => openChoice('Taille du texte en cuisine', KITCHEN_SIZES, kitchenFontScale, save('kitchen_font_scale', setKitchenFontScale))} />
-                    <StudioRow label="Nom des produits" value={labelOf(KITCHEN_HEADERS, kitchenInvertedHeader ? 'true' : 'false')}
-                      onClick={() => openChoice('Nom des produits', KITCHEN_HEADERS, kitchenInvertedHeader ? 'true' : 'false', (v) => { setKitchenInvertedHeader(v === 'true'); setSecureSetting('kitchen_inverted_header', v); })} />
                     <StudioRow label="Exemplaires" value={copiesKitchen}
                       onClick={() => openChoice('Exemplaires du bon cuisine', COPIES, copiesKitchen, save('receipt_copies_kitchen', setCopiesKitchen))} />
-                  </StudioCard>
-
-                  <StudioCard>
-                    <StudioRow label="Quantités en évidence" toggle={{ checked: highlightMultiQty, onChange: toggle('highlight_multi_qty', highlightMultiQty, setHighlightMultiQty) }} />
                     <StudioRow label="Prix sur le bon" toggle={{ checked: kitchenShowPrices, onChange: toggle('kitchen_show_prices', kitchenShowPrices, setKitchenShowPrices) }} />
                   </StudioCard>
 
@@ -555,11 +537,13 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                     <StudioRow label="Actualiser" onClick={() => window.location.reload()} />
                     <StudioRow label="Association au restaurant" onClick={() => setShowPairing(true)} />
                   </StudioCard>
-                  <StudioCard>
-                    <StudioRow label="Fermer l'application" onClick={() => setSystemConfirm('close')} />
-                    <StudioRow label="Redémarrer" onClick={() => setSystemConfirm('restart')} />
-                    <StudioRow label="Éteindre" danger onClick={() => setSystemConfirm('shutdown')} />
-                  </StudioCard>
+                  {(canClose || canRestart || canShutdown) && (
+                    <StudioCard>
+                      {canClose && <StudioRow label="Fermer l'application" onClick={() => setSystemConfirm('close')} />}
+                      {canRestart && <StudioRow label="Redémarrer" onClick={() => setSystemConfirm('restart')} />}
+                      {canShutdown && <StudioRow label="Éteindre" danger onClick={() => setSystemConfirm('shutdown')} />}
+                    </StudioCard>
+                  )}
                 </>
               )}
             </>
