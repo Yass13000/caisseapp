@@ -4,13 +4,12 @@
 -- Règle : une vente encaissée n'est jamais effacée ni réécrite sans trace.
 --  • Annuler  : la commande passe « Annulée », non payée (remboursée), avec motif,
 --               montant et moyen de remboursement, qui et quand.
---  • Modifier : une copie de la commande d'origine est archivée « Annulée »
---               (« Corrigée ») puis la commande reçoit son nouveau contenu ;
---               seul l'écart d'argent est encaissé ou rendu.
+--  • Modifier : l'état d'origine est gardé dans « order_corrections », la commande
+--               reçoit son nouveau contenu ; seul l'écart d'argent est encaissé ou rendu.
 -- Uniquement pour les commandes de la session de caisse OUVERTE (jamais après le Z).
 -- Tout se fait dans une seule transaction, ligne verrouillée (deux caisses en même
 -- temps : la seconde est refusée).
--- Ajoute des colonnes (vides) et deux fonctions. Ne modifie ni ne supprime aucune donnée.
+-- Ajoute des colonnes (vides), une table de corrections et deux fonctions. Ne modifie ni ne supprime aucune donnée.
 -- Pour tout annuler : commandes-payees-correction-ANNULER.sql
 -- =============================================================================
 
@@ -114,6 +113,30 @@ begin
 end $$;
 
 -- ── Modifier une commande payée ──────────────────────────────────────────────
+-- L'état d'origine est gardé dans « order_corrections » (jamais une 2e commande dans
+-- « orders » : pas de doublon en cuisine, sur l'appli client, chez les livreurs…).
+create table if not exists public.order_corrections (
+  id bigserial primary key,
+  order_id bigint not null,
+  restaurant_id uuid not null,
+  created_at timestamptz not null default now(),
+  staff_name text,
+  old_total numeric,
+  new_total numeric,
+  old_payment_method text,
+  new_payment_method text,
+  old_details jsonb,
+  note text,
+  old_order jsonb
+);
+create index if not exists order_corrections_order_idx on public.order_corrections (order_id);
+alter table public.order_corrections enable row level security;
+drop policy if exists "order_corrections_select" on public.order_corrections;
+create policy "order_corrections_select" on public.order_corrections for select using (true);
+-- Écriture uniquement par la fonction ci-dessous (aucune écriture directe possible)
+revoke insert, update, delete, truncate on public.order_corrections from anon, authenticated;
+grant select on public.order_corrections to anon, authenticated;
+
 -- p_new : order_details, total_price, payment_method, cash_amount, order_type_id,
 --         delivery_fee, comment, status, note
 create or replace function public.pos_correct_paid_order(
@@ -123,10 +146,8 @@ create or replace function public.pos_correct_paid_order(
 ) returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   v public.orders;
-  v_cols text;
-  v_src jsonb;
-  v_copy_id bigint;
   v_new_total numeric;
+  v_corr_id bigint;
 begin
   v := public.pos_paid_order_lock(p_order_id, p_restaurant_id);
   if coalesce(v.discount_amount, 0) > 0 or coalesce(v.payment_method, '') ilike 'offert%' then
@@ -144,32 +165,16 @@ begin
   if v_new_total is null or v_new_total < 0 then raise exception 'MONTANT_INVALIDE'; end if;
   if coalesce(trim(p_new->>'payment_method'), '') = '' then raise exception 'MONTANT_INVALIDE'; end if;
 
-  -- 1. Copie d'archive de la commande telle qu'encaissée (numéro conservé, hors chiffre d'affaires)
-  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into v_cols
-  from information_schema.columns
-  where table_schema = 'public' and table_name = 'orders'
-    and column_name <> 'id' and is_generated = 'NEVER' and is_identity = 'NO';
+  -- 1. Trace de la commande telle qu'encaissée
+  insert into public.order_corrections (order_id, restaurant_id, staff_name, old_total, new_total,
+    old_payment_method, new_payment_method, old_details, note, old_order)
+  values (v.id, v.restaurant_id, nullif(left(trim(coalesce(p_staff, '')), 60), ''),
+    round(coalesce(v.total_price, 0)::numeric, 2), v_new_total,
+    v.payment_method, left(p_new->>'payment_method', 50), v.order_details,
+    left(nullif(p_new->>'note', ''), 200), to_jsonb(v))
+  returning id into v_corr_id;
 
-  v_src := (to_jsonb(v) - 'id') || jsonb_build_object(
-    -- « * » final : le déclencheur de numérotation ne réattribue pas de numéro (aucun saut)
-    'order_number', coalesce(v.order_number, '') || '*',
-    'points_earned', 0, 'sumup_checkout_id', null, 'checkout_reference', null,
-    'status', 'Annulée', 'is_paid', false, 'payment_status', 'replaced');
-  execute format('insert into public.orders (%1$s) select %1$s from jsonb_populate_record(null::public.orders, $1) returning id', v_cols)
-    using v_src into v_copy_id;
-
-  -- Les déclencheurs d'insertion peuvent toucher au statut : on fixe l'archive explicitement
-  update public.orders set
-    order_number = v.order_number,
-    status = 'Annulée', is_paid = false, payment_status = 'replaced',
-    points_earned = 0,
-    cancelled_at = now(), cancel_reason = 'Corrigée',
-    cancelled_by = nullif(left(trim(coalesce(p_staff, '')), 60), ''),
-    refund_amount = null, refund_method = null,
-    replaced_order_id = v.id
-  where id = v_copy_id;
-
-  -- 2. Nouveau contenu de la commande (même numéro, même ticket client, même suivi)
+  -- 2. Nouveau contenu (même commande : même numéro, même suivi)
   update public.orders set
     order_details = p_new->'order_details',
     total_price = v_new_total,
@@ -183,7 +188,7 @@ begin
     correction_note = left(nullif(p_new->>'note', ''), 200)
   where id = v.id;
 
-  return jsonb_build_object('ok', true, 'order_number', v.order_number, 'archive_id', v_copy_id,
+  return jsonb_build_object('ok', true, 'order_number', v.order_number, 'correction_id', v_corr_id,
                             'old_total', round(coalesce(v.total_price, 0)::numeric, 2), 'new_total', v_new_total);
 end $$;
 

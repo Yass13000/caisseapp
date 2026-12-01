@@ -1,7 +1,7 @@
 // Annuler ou modifier une commande DÉJÀ PAYÉE.
 //
 // Règle : une vente encaissée n'est jamais effacée. L'annulation la passe « Annulée »
-// (remboursée) ; la modification archive l'original puis enregistre le nouveau contenu,
+// (remboursée) ; la modification garde l'original dans « order_corrections » puis enregistre le nouveau contenu,
 // et seul l'écart d'argent bouge. Tout est fait par deux fonctions de la base
 // (docs/commandes-payees-correction.sql) qui revérifient chaque règle dans une transaction.
 //
@@ -59,7 +59,6 @@ export const totalOf = (b: PayBreakdown) => b.cash + b.card + b.tr;
 export const euros = (c: number) => `${(c / 100).toFixed(2).replace('.', ',')} €`;
 
 export const isCancelled = (o: any) => norm(o?.status).startsWith('annul');
-export const isArchiveCopy = (o: any) => o?.replaced_order_id != null;
 const isOffered = (o: any) => norm(o?.payment_method).startsWith('offert');
 
 /** Commande déjà sortie de la cuisine : pas de ticket « annulée » à imprimer. */
@@ -144,7 +143,25 @@ export const correctPaidOrder = async (args: {
     p_staff: args.staff || '',
   });
   if (error) throw error;
-  return data as { ok: boolean; order_number: string; archive_id: number; old_total: number; new_total: number };
+  return data as { ok: boolean; order_number: string; correction_id: number; old_total: number; new_total: number };
+};
+
+/** Corrections enregistrées pour ces commandes (état d'origine, écart), par commande. */
+export const fetchCorrections = async (orderIds: (string | number)[]): Promise<Map<string, any[]>> => {
+  const map = new Map<string, any[]>();
+  if (orderIds.length === 0) return map;
+  const { data, error } = await supabase
+    .from('order_corrections')
+    .select('id, order_id, created_at, staff_name, old_total, new_total, note')
+    .in('order_id', orderIds.map(Number))
+    .order('created_at', { ascending: true });
+  if (error) return map;
+  (data || []).forEach((c: any) => {
+    const k = String(c.order_id);
+    if (!map.has(k)) map.set(k, []);
+    map.get(k)!.push(c);
+  });
+  return map;
 };
 
 /** Session de caisse ouverte du restaurant (null = aucune, undefined = base injoignable). */

@@ -537,7 +537,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     const driver = drivers.find(d => String(d.id) === String(driverId));
     const mine = orders.filter(o => String(o.driver_id) === String(driverId));
     const inTransitCount = mine.filter(isEnRoute).length;
-    const delivered = mine.filter(o => isDelivered(o) && !o.is_settled);
+    // Payée puis annulée et remboursée à la caisse : plus rien à encaisser ni à remettre
+    const delivered = mine.filter(o => isDelivered(o) && !o.is_settled && (o as any).payment_status !== 'refunded');
 
     let cash = 0;
     let card = 0;

@@ -465,7 +465,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
       const current = orders.find(o => o.id === orderId) as any;
       // Clôturer une commande pas encaissée la fait sortir de l'écran sans paiement (absente du Z) :
       // on demande une confirmation par un 2e toucher.
-      const unpaid = current && !(current.is_paid || current.payment_status === 'paid');
+      const unpaid = current && !(current.is_paid || current.payment_status === 'paid' || current.payment_status === 'refunded');
       if (newStatus === 'Fermé' && unpaid && unpaidCloseArmedId !== orderId) {
         setUnpaidCloseArmedId(orderId);
         toast.error(`Commande ${current.order_number || ''} NON PAYÉE : touchez encore pour clôturer quand même`);
@@ -635,7 +635,8 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
                 const customerAddress = order.customer_address || "";
                 const addressComplement = order.customer_address_complement || order.address_complement || order.additionalInfo || "";
                 const orderComment = order.comment || order.notes || "";
-                const isPaid = order.is_paid || order.payment_status === 'paid';
+                // Remboursée (commande payée puis annulée) : rien à encaisser
+                const isPaid = order.is_paid || order.payment_status === 'paid' || order.payment_status === 'refunded';
                 const items = parseOrderDetails(order.order_details);
                 const isCustomerOpen = customerOrderId === order.id;
                 const isClosed = isOrderClosed(order.status);
@@ -1050,7 +1051,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
         const note = customerOrder.comment || (customerOrder as any).notes || '';
         const method = customerOrder.payment_method || 'Caisse';
         const isCard = /carte|cb/i.test(method);
-        const isPaid = customerOrder.is_paid || customerOrder.payment_status === 'paid';
+        const isPaid = customerOrder.is_paid || customerOrder.payment_status === 'paid' || customerOrder.payment_status === 'refunded';
         const num = (customerOrder.order_number && String(customerOrder.order_number).trim()) || `#${String(customerOrder.id).slice(-3)}`;
         return (
           <div

@@ -110,11 +110,16 @@ const main = async () => {
   const before = await get(B.id);
   const r1 = await correctLikeTill(before, [line('Bowl', 9.8), line('Boisson', 2.5)], 'cash');
   const b2 = await get(B.id);
-  const arch = await get(r1.res.archive_id);
+  const { data: corr1 } = await supabase.from('order_corrections').select('*').eq('order_id', B.id);
+  const arch = (corr1 || [])[0];
   ok(c(b2.total_price) === 1230 && b2.payment_method === 'Fractionné (CB: 9.80€ + Espèces: 2.50€)' && Number(b2.cash_amount) === 2.5, '+2,50 € en espèces : nouvelle répartition', b2.payment_method);
   ok(b2.order_number === before.order_number && b2.corrected_at && b2.status === before.status && b2.is_paid, 'même numéro, statut cuisine gardé, toujours payée');
-  ok(arch.order_number === before.order_number && arch.status === 'Annulée' && arch.is_paid === false && arch.payment_status === 'replaced'
-     && arch.replaced_order_id === before.id && c(arch.total_price) === 980 && arch.created_at === before.created_at && arch.points_earned === 0, 'original archivé tel quel, hors ventes', arch);
+  ok((corr1 || []).length === 1 && c(arch.old_total) === 980 && c(arch.new_total) === 1230 && arch.old_payment_method === 'Carte bancaire'
+     && JSON.stringify(arch.old_details) === JSON.stringify(before.order_details) && arch.old_order?.id === before.id && arch.staff_name === 'Test', 'original gardé dans les corrections', arch);
+  const { count: dupCount } = await supabase.from('orders').select('id', { count: 'exact', head: true }).eq('session_id', sessionId).eq('order_number', before.order_number);
+  ok(dupCount === 1, 'aucune 2e commande créée (pas de doublon cuisine / appli / livreurs)');
+  const { error: directErr } = await supabase.from('order_corrections').insert([{ order_id: B.id, restaurant_id: RESTO, old_total: 0 }]);
+  ok(!!directErr, 'corrections non modifiables directement');
   await expectError(correctLikeTill(b2, [line('Bowl', 9.8)], 'cash', { details: before.order_details, total: 9.8 }), 'MODIFIEE_AILLEURS', 'version périmée (modifiée ailleurs)');
 
   const after = await insertOrder({ total_price: 5, payment_method: 'Espèces', order_details: [line('Eau', 5)] });
@@ -141,17 +146,15 @@ const main = async () => {
   ok(par.filter(r => r.status === 'fulfilled').length === 1 && par.some(r => r.status === 'rejected' && String((r as any).reason?.message).includes('MODIFIEE_AILLEURS')), 'deux caisses en même temps : une seule correction');
   const h2 = await get(H.id);
   ok(h2.payment_method === 'Fractionné (CB: 2.00€ + TR: 6.50€)' && c(h2.total_price) === 850, 'titre resto + CB', h2.payment_method);
-  const { data: archives } = await supabase.from('orders').select('id').eq('replaced_order_id', H.id);
-  ok((archives || []).length === 1, 'une seule archive pour la correction gagnante');
-  (archives || []).forEach((x: any) => created.push(x.id));
-  created.push(r1.res.archive_id, r2.res.archive_id, r3.res.archive_id);
+  const { data: corrH } = await supabase.from('order_corrections').select('id').eq('order_id', H.id);
+  ok((corrH || []).length === 1, 'une seule correction enregistrée pour la gagnante');
 
   console.log('\nZ et historique');
   const zz = await z();
   ok(zz.cash === ledger.cash && zz.card === ledger.card && zz.tr === ledger.tr, `Z = argent réel (espèces ${zz.cash / 100} €, CB ${zz.card / 100} €, TR ${zz.tr / 100} €)`, { zz, ledger });
   ok(zz.sales === zz.cash + zz.card + zz.tr, `chiffre d'affaires ${zz.sales / 100} €`);
   const { data: hist } = await supabase.from('orders').select('id').eq('session_id', sessionId).or('is_paid.eq.true,status.eq.Annulée');
-  ok((hist || []).length === 12, `historique : ventes + annulées + archives (${(hist || []).length})`);
+  ok((hist || []).length === 8, `historique : ventes + annulées, sans doublon (${(hist || []).length})`);
 
   console.log('\nAprès le Z');
   await supabase.from('cash_sessions').update({ status: 'CLOSED', closed_at: new Date().toISOString() }).eq('id', sessionId);

@@ -30,7 +30,7 @@ import { MaskIcon } from '@/components/MaskIcon';
 import { requirePermission } from '@/components/PermissionGate';
 import { getCurrentUser, logAction } from '@/lib/staff';
 import { CancelPaidOrderSheet } from '@/components/PaidOrderSheets';
-import { cancelBlockReason, correctBlockReason, fetchOpenSession, isArchiveCopy, isKitchenDone, euros, totalOf } from '@/lib/paidOrderCorrection';
+import { cancelBlockReason, correctBlockReason, fetchOpenSession, fetchCorrections, isKitchenDone, euros, totalOf } from '@/lib/paidOrderCorrection';
 
 const getSecureSetting = (key: string, defaultValue: any) => {
   if ((window as any).electronAPI?.getSetting) return (window as any).electronAPI.getSetting(key, defaultValue);
@@ -89,6 +89,8 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
   // Session de caisse ouverte : seules ses commandes payées peuvent être annulées ou corrigées
   const [openSessionId, setOpenSessionId] = useState<string | null | undefined>(undefined);
   const [cancelTarget, setCancelTarget] = useState<any | null>(null);
+  // Corrections des commandes affichées (état d'origine gardé à part)
+  const [corrections, setCorrections] = useState<Map<string, any[]>>(new Map());
   const actionBusyRef = useRef(false);
   const [isLoading, setIsLoading] = useState(true);
   const [expandedOrderId, setExpandedOrderId] = useState<string | number | null>(null);
@@ -201,14 +203,8 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
         .order('created_at', { ascending: sortOrder === 'asc' });
 
       if (error) throw error;
-      // Même heure : la commande corrigée avant son archive « Avant correction »
-      const dir = sortOrder === 'asc' ? 1 : -1;
-      const sorted = [...(data || [])].sort((a: any, b: any) => {
-        const ta = new Date(a.created_at).getTime(), tb = new Date(b.created_at).getTime();
-        if (ta !== tb) return (ta - tb) * dir;
-        return (isArchiveCopy(a) ? 1 : 0) - (isArchiveCopy(b) ? 1 : 0);
-      });
-      setOrders(sorted);
+      setOrders(data || []);
+      setCorrections(await fetchCorrections((data || []).filter((o: any) => o.corrected_at).map((o: any) => o.id)));
       setOpenSessionId(await fetchOpenSession(activeRestoId));
     } catch {
       toast.error("Erreur lors du chargement de l'historique");
@@ -548,9 +544,7 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
 
   const renderPaidOrderActions = (order: any) => {
     if (isCancelledOrder(order)) {
-      const parts = isArchiveCopy(order)
-        ? ['Avant correction']
-        : [order.cancel_reason, order.refund_method ? `Rendu ${order.refund_method.replace(/\./g, ',')} €` : null];
+      const parts = [order.cancel_reason, order.refund_method ? `Rendu ${order.refund_method.replace(/\./g, ',')} €` : null];
       if (order.cancelled_by) parts.push(order.cancelled_by);
       const text = parts.filter(Boolean).join(' · ');
       return text ? <div className="text-xs font-bold text-red-500 px-1">{text}</div> : null;
@@ -560,7 +554,16 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
     const correctBlock = correctBlockReason(order, openSessionId);
     return (
       <div className="flex items-center gap-2 flex-wrap">
-        {order.corrected_at && <span className="text-xs font-bold text-gray-500 mr-auto">Corrigée{order.correction_note ? ` · ${String(order.correction_note).replace(/(\d)\.(\d)/g, '$1,$2')}` : ''}</span>}
+        {order.corrected_at && (
+          <div className="mr-auto flex flex-col gap-0.5">
+            {(corrections.get(String(order.id)) || [{ note: order.correction_note }]).map((c: any, i: number) => (
+              <span key={c.id ?? i} className="text-xs font-bold text-gray-500">
+                {['Corrigée', c.old_total != null ? `avant ${euros(Math.round(Number(c.old_total) * 100))}` : null,
+                  c.note ? String(c.note).replace(/(\d)\.(\d)/g, '$1,$2') : null, c.staff_name].filter(Boolean).join(' · ')}
+              </span>
+            ))}
+          </div>
+        )}
         {cancelBlock ? (
           openSessionId !== undefined && <span className="text-xs font-bold text-gray-400 ml-auto">{cancelBlock}</span>
         ) : (

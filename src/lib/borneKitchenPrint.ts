@@ -68,18 +68,21 @@ export const printBorneKitchenTicket = async (order: any, restaurantId: string):
 
 /**
  * Écoute les commandes borne payées et imprime leur ticket cuisine.
- * Actif seulement sur une caisse Windows (imprimante) connectée, réglage activé.
+ * Caisse Windows (exe) ou Android (APK) : les deux fournissent window.electronAPI.printReceipt.
+ * Ce pont est vérifié à chaque passage, pas seulement à l'ouverture : sur certaines tablettes
+ * Android il n'est prêt que quelques secondes après le démarrage.
  */
 export const useBorneKitchenPrinting = (restaurantId: string | null, active: boolean) => {
   useEffect(() => {
-    if (!active || !restaurantId || !(window as any).electronAPI?.printReceipt) return;
+    if (!active || !restaurantId) return;
+    const canPrint = () => !!(window as any).electronAPI?.printReceipt;
     let stopped = false;
     const busy = new Set<string>();
     const attempts = new Map<string, { n: number; at: number }>();
 
     const handle = async (order: any) => {
       const key = String(order?.id ?? '');
-      if (!key || stopped || busy.has(key) || !isPending(order) || !isBorneKitchenPrintEnabled()) return;
+      if (!key || stopped || busy.has(key) || !isPending(order) || !isBorneKitchenPrintEnabled() || !canPrint()) return;
       const tried = attempts.get(key);
       if (tried && tried.n >= MAX_ATTEMPTS) {
         if (Date.now() - tried.at < PAUSE_MS) return;
@@ -114,7 +117,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
     };
 
     const sweep = async () => {
-      if (stopped || !isBorneKitchenPrintEnabled()) return;
+      if (stopped || !isBorneKitchenPrintEnabled() || !canPrint()) return;
       const since = new Date(Date.now() - WINDOW_MINUTES * 60000).toISOString();
       const { data } = await supabase
         .from('orders')
