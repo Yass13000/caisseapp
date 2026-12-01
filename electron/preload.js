@@ -22,6 +22,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   shutdownPC: () => ipcRenderer.send('shutdown-pc'),
   restartPC: () => ipcRenderer.send('restart-pc'),
 
+  // --- MISE À JOUR AUTOMATIQUE DE L'EXE ---
+  appUpdate: {
+    getStatus: () => ipcRenderer.invoke('app-update:status'),
+    check: () => ipcRenderer.invoke('app-update:check'),
+    install: () => ipcRenderer.invoke('app-update:install'),
+    onStatus: (callback) => {
+      const listener = (_event, status) => callback(status);
+      ipcRenderer.on('app-update:status', listener);
+      return () => ipcRenderer.removeListener('app-update:status', listener);
+    }
+  },
+
   // --- ENGINE DE SAUVEGARDE ET SYNC HORS-LIGNE ---
   saveOfflineOrder: (order) => ipcRenderer.invoke('save-offline-order', order),
   getOfflineOrders: () => ipcRenderer.invoke('get-offline-orders'),

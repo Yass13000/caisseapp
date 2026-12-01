@@ -4,6 +4,13 @@
   "devCommand": "npm run dev",
   "installCommand": "npm install",
   "framework": "vite",
+  "redirects": [
+    {
+      "source": "/installer",
+      "destination": "https://github.com/Yass13000/caisseapp/releases/latest/download/Yaiba-Caisse-Setup.exe",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/((?!manifest\\.json|sw\\.js|iconmob\\.png|favicon\\.ico|robots\\.txt|images|fonts|SVG|splash|assets|js|css|.*\\.).*)",

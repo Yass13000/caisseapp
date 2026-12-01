@@ -20,7 +20,8 @@
     "electron:build:mac": "vite build && electron-builder --mac",
     "electron:build:pkg": "vite build && electron-builder --mac pkg",
     "electron:build:linux": "vite build && electron-builder --linux",
-    "verif:correction": "TSX_TSCONFIG_PATH=scripts/verif-correction/tsconfig.json tsx scripts/verif-correction/run.ts"
+    "verif:correction": "TSX_TSCONFIG_PATH=scripts/verif-correction/tsconfig.json tsx scripts/verif-correction/run.ts",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.2.0",
@@ -64,6 +65,7 @@
     "cmdk": "^1.0.0",
     "date-fns": "^3.6.0",
     "dotenv": "^17.2.3",
+    "electron-updater": "6.8.12",
     "embla-carousel-react": "^8.3.0",
     "framer-motion": "^12.23.12",
     "glob": "^11.0.3",
@@ -161,23 +163,30 @@
       "category": "Office"
     },
     "nsis": {
-      "artifactName": "${productName}-Setup-${version}.${ext}",
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "allowElevation": true,
-      "perMachine": true,
-      "createDesktopShortcut": true,
+      "artifactName": "Yaiba-Caisse-Setup-${version}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
-      "license": "LICENSE.txt",
       "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
       "shortcutName": "Yaiba Caisse",
       "include": "build/installer.nsh"
     },
     "portable": {
-      "artifactName": "${productName}-Portable-${version}.${ext}"
-    }
+      "artifactName": "Yaiba-Caisse-Portable-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Yass13000",
+        "repo": "caisseapp",
+        "releaseType": "release"
+      }
+    ]
   }
 }

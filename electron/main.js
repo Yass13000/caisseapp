@@ -9,6 +9,7 @@ import crypto from 'crypto';
 import { Readable } from 'stream';
 
 import PrinterManager from './printing/PrinterManager.js';
+import { setupAutoUpdate } from './updater.js';
 
 // Médias de l'écran client en cache local, servis à la page par caisse-media://ads/<fichier>
 // (doit être déclaré avant app.whenReady)
@@ -126,6 +127,12 @@ function createWindow() {
 app.whenReady().then(() => {
   registerCustomerMediaProtocol();
   createWindow();
+  // Mise à jour automatique (jamais pendant le service, voir updater.js)
+  setupAutoUpdate();
+  // La caisse se lance avec Windows (installée seulement, pas en développement)
+  if (app.isPackaged && process.platform === 'win32' && !process.env.PORTABLE_EXECUTABLE_DIR) {
+    try { app.setLoginItemSettings({ openAtLogin: true }); } catch (e) { console.warn('Lancement au démarrage impossible :', e); }
+  }
   // Branchement / débranchement d'un écran : on ouvre ou on ferme l'écran client
   screen.on('display-added', scheduleCustomerDisplaySync);
   screen.on('display-removed', scheduleCustomerDisplaySync);

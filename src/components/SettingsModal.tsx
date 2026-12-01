@@ -78,7 +78,40 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   const pickedPrinterRef = React.useRef('');
   const [textSheet, setTextSheet] = useState<TextSheet | null>(null);
   const [textDraft, setTextDraft] = useState('');
-  const [systemConfirm, setSystemConfirm] = useState<null | 'close' | 'restart' | 'shutdown'>(null);
+  const [systemConfirm, setSystemConfirm] = useState<null | 'close' | 'restart' | 'shutdown' | 'update'>(null);
+
+  // --- Mise à jour automatique de l'exe (electron/updater.js) ---
+  const updateApi = (window as any).electronAPI?.appUpdate;
+  const [upd, setUpd] = useState<any>(null);
+  useEffect(() => {
+    if (!updateApi) return;
+    let alive = true;
+    updateApi.getStatus().then((st: any) => { if (alive) setUpd(st); }).catch(() => {});
+    const off = updateApi.onStatus((st: any) => setUpd(st));
+    return () => { alive = false; off?.(); };
+  }, [updateApi]);
+  const updLabel = !upd ? '…'
+    : upd.status === 'checking' ? 'Recherche…'
+    : upd.status === 'downloading' ? `Téléchargement ${upd.progress || 0} %`
+    : upd.status === 'ready' ? `Version ${upd.newVersion || ''} prête`
+    : upd.status === 'uptodate' ? 'À jour'
+    : upd.status === 'error' ? 'Pas de connexion'
+    : upd.status === 'disabled' ? 'Manuelle'
+    : 'À jour';
+  // Ancien exe Windows (sans mise à jour automatique) : nouvelle version à installer une fois
+  const INSTALLER_URL = 'https://caisseapp.vercel.app/installer';
+  const eApi = (window as any).electronAPI;
+  const needsNewExe = !!eApi && !eApi.appUpdate && eApi.platform !== 'android' && typeof eApi.getPrinters === 'function';
+  const [installSheet, setInstallSheet] = useState(false);
+  const [installStarted, setInstallStarted] = useState(false);
+  const startInstallerDownload = () => {
+    // Fenêtre de la caisse (site de confiance) : le site renvoie vers le dernier installateur,
+    // Windows propose de l'enregistrer puis on l'ouvre
+    const w = window.open(INSTALLER_URL, '_blank');
+    if (!w) toast.error('Ouvrez le lien dans Chrome');
+    setInstallStarted(true);
+  };
+  const updTone: StudioTone = !upd ? 'idle' : upd.status === 'ready' ? 'warn' : upd.status === 'error' ? 'danger' : upd.status === 'uptodate' || upd.status === 'idle' ? 'ok' : 'idle';
 
   // --- Code d'accès ---
   const [pinStep, setPinStep] = useState<null | 'current' | 'new' | 'confirm'>(null);
@@ -213,8 +246,9 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   };
 
   // --- Système ---
-  const runSystem = (kind: 'close' | 'restart' | 'shutdown') => {
+  const runSystem = (kind: 'close' | 'restart' | 'shutdown' | 'update') => {
     const api = (window as any).electronAPI;
+    if (kind === 'update') { updateApi?.install(); setSystemConfirm(null); return; }
     const fn = kind === 'close' ? api?.closeApp : kind === 'restart' ? api?.restartPC : api?.shutdownPC;
     if (fn) fn();
     else toast.error("Action impossible sur le Web");
@@ -314,7 +348,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
     { id: 'paiement', title: 'Paiement', status: soloReader ? (soloReader.name || 'Prêt') : 'Sans terminal', tone: soloReader ? 'ok' : 'idle' },
     ...(can('profils') ? [{ id: 'utilisateurs', title: 'Utilisateurs', status: 'Profils et droits', tone: 'idle' as StudioTone }] : []),
     ...(masterVisible ? [{ id: 'code', title: "Code d'accès", status: '••••', tone: 'idle' as StudioTone }] : []),
-    { id: 'maintenance', title: 'Maintenance', status: 'Association, système', tone: 'idle' },
+    { id: 'maintenance', title: 'Maintenance', status: upd?.status === 'ready' ? 'Mise à jour prête' : 'Logiciel, association', tone: upd?.status === 'ready' ? 'warn' : 'idle' },
   ];
   // Actions système réellement disponibles (Windows : toutes ; Android : fermer l'appli)
   const sysApi = (window as any).electronAPI || {};
@@ -366,7 +400,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                   <p className="mt-2 text-[16px] truncate" style={{ color: 'var(--st-text-2)' }}>
                     {restaurantName && restaurantName !== 'VOTRE RESTAURANT' ? restaurantName : 'Restaurant'} · Caisse
                   </p>
-                  <p className="mt-0.5 text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>Version {pkg.version}</p>
+                  <p className="mt-0.5 text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>Version {upd?.version || pkg.version}{upd?.status === 'ready' ? ' · mise à jour prête' : ''}</p>
                 </div>
                 <StudioButton variant="primary" onClick={onClose}>Terminer</StudioButton>
               </header>
@@ -378,6 +412,12 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                   ? <StudioButton onClick={() => setSystemConfirm('shutdown')}>Éteindre</StudioButton>
                   : canClose && <StudioButton onClick={() => setSystemConfirm('close')}>Fermer</StudioButton>}
               </div>
+
+              {needsNewExe && (
+                <StudioCard>
+                  <StudioRow label="Nouvelle version" value="À installer" tone="warn" onClick={() => setInstallSheet(true)} />
+                </StudioCard>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 {sections.map(sec => (
@@ -533,6 +573,21 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
 
               {section === 'maintenance' && (
                 <>
+                  {needsNewExe && (
+                    <StudioCard>
+                      <StudioRow label="Nouvelle version" value="À installer" tone="warn" onClick={() => setInstallSheet(true)} />
+                    </StudioCard>
+                  )}
+                  {updateApi && (
+                    <StudioCard>
+                      <StudioRow
+                        label={`Logiciel ${upd?.version || ''}`.trim()}
+                        value={updLabel}
+                        tone={updTone}
+                        onClick={upd?.status === 'ready' ? () => setSystemConfirm('update') : upd?.status === 'disabled' ? undefined : () => updateApi.check()}
+                      />
+                    </StudioCard>
+                  )}
                   <StudioCard>
                     <StudioRow label="Actualiser" onClick={() => window.location.reload()} />
                     <StudioRow label="Association au restaurant" onClick={() => setShowPairing(true)} />
@@ -550,6 +605,28 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
           )}
         </div>
       </StudioPage>
+
+      {/* Nouvelle version de la caisse (ancien exe) */}
+      <StudioSheet
+        open={installSheet}
+        zIndex={SHEET_Z}
+        title="Nouvelle version"
+        subtitle="Mises à jour automatiques ensuite"
+        onClose={() => { setInstallSheet(false); setInstallStarted(false); }}
+        footer={
+          <>
+            <StudioButton onClick={() => { setInstallSheet(false); setInstallStarted(false); }}>Plus tard</StudioButton>
+            <StudioButton variant="primary" onClick={startInstallerDownload}>{installStarted ? 'Relancer' : 'Télécharger'}</StudioButton>
+          </>
+        }
+      >
+        <StudioCard>
+          <StudioRow label="1. Télécharger" value={installStarted ? 'Lancé' : ''} tone={installStarted ? 'ok' : undefined} />
+          <StudioRow label="2. Ouvrir le fichier" value="Yaiba-Caisse-Setup" />
+          <StudioRow label="3. Accepter « Oui »" value="Ancienne version retirée" />
+        </StudioCard>
+        <StudioNote>Sinon, dans Chrome : caisseapp.vercel.app/installer</StudioNote>
+      </StudioSheet>
 
       {/* Choix dans une liste */}
       <StudioSheet
@@ -625,13 +702,14 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
       <StudioSheet
         open={!!systemConfirm}
         zIndex={SHEET_Z}
-        title={systemConfirm === 'close' ? "Fermer l'application ?" : systemConfirm === 'restart' ? 'Redémarrer ?' : 'Éteindre ?'}
+        title={systemConfirm === 'update' ? `Installer la version ${upd?.newVersion || ''} ?` : systemConfirm === 'close' ? "Fermer l'application ?" : systemConfirm === 'restart' ? 'Redémarrer ?' : 'Éteindre ?'}
+        subtitle={systemConfirm === 'update' ? 'La caisse redémarre seule' : undefined}
         onClose={() => setSystemConfirm(null)}
         footer={
           <>
             <StudioButton onClick={() => setSystemConfirm(null)}>Annuler</StudioButton>
             <StudioButton variant={systemConfirm === 'shutdown' ? 'danger' : 'primary'} onClick={() => systemConfirm && runSystem(systemConfirm)}>
-              {systemConfirm === 'close' ? 'Fermer' : systemConfirm === 'restart' ? 'Redémarrer' : 'Éteindre'}
+              {systemConfirm === 'update' ? 'Installer' : systemConfirm === 'close' ? 'Fermer' : systemConfirm === 'restart' ? 'Redémarrer' : 'Éteindre'}
             </StudioButton>
           </>
         }
