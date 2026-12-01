@@ -21,6 +21,8 @@ interface SettingsModalProps {
 }
 
 // PONT DE SÉCURITÉ ET PERSISTANCE LOCAL FILE / LOCALSTORAGE
+import { isBorneKitchenPrintEnabled, setBorneKitchenPrintEnabled } from '@/lib/borneKitchenPrint';
+
 const getSecureSetting = (key: string, defaultValue: any) => {
   if ((window as any).electronAPI?.getSetting) {
     return (window as any).electronAPI.getSetting(key, defaultValue);
@@ -54,6 +56,7 @@ const SettingsModal = ({ onClose, currentCategories }: SettingsModalProps) => {
   // --- ÉTATS IMPRESSION AVANCÉS ---
   const [autoPrintReceipt, setAutoPrintReceipt] = useState(() => getSecureSetting('auto_print_receipt', 'true') !== 'false');
   const [printKitchenTicket, setPrintKitchenTicket] = useState(() => getSecureSetting('print_kitchen_ticket', 'true') !== 'false');
+  const [printBorneKitchen, setPrintBorneKitchen] = useState(() => isBorneKitchenPrintEnabled());
   const [receiptWidth, setReceiptWidth] = useState(() => getSecureSetting('receipt_width', '72'));
 
   const [availablePrinters, setAvailablePrinters] = useState<any[]>([]);
@@ -449,6 +452,19 @@ const SettingsModal = ({ onClose, currentCategories }: SettingsModalProps) => {
                           className="w-5 h-5 accent-primary" 
                         />
                         <span className="text-sm font-bold text-secondary">Imprimer automatiquement le Bon Cuisine</span>
+                      </label>
+
+                      <label className="flex items-center gap-3 cursor-pointer p-3 bg-white rounded-xl border border-gray-200 shadow-sm">
+                        <input 
+                          type="checkbox" 
+                          checked={printBorneKitchen} 
+                          onChange={(e) => { 
+                            setPrintBorneKitchen(e.target.checked); 
+                            setBorneKitchenPrintEnabled(e.target.checked); 
+                          }} 
+                          className="w-5 h-5 accent-primary" 
+                        />
+                        <span className="text-sm font-bold text-secondary">Bon Cuisine des commandes Borne payées</span>
                       </label>
                     </div>
                   </div>

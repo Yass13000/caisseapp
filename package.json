@@ -19,7 +19,8 @@
     "electron:build:win": "vite build && electron-builder --win",
     "electron:build:mac": "vite build && electron-builder --mac",
     "electron:build:pkg": "vite build && electron-builder --mac pkg",
-    "electron:build:linux": "vite build && electron-builder --linux"
+    "electron:build:linux": "vite build && electron-builder --linux",
+    "verif:correction": "TSX_TSCONFIG_PATH=scripts/verif-correction/tsconfig.json tsx scripts/verif-correction/run.ts"
   },
   "dependencies": {
     "@capacitor/android": "^8.2.0",

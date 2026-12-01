@@ -339,10 +339,11 @@ export const staffSessionFields = (kind: 'opened' | 'closed'): Record<string, st
 };
 
 export type AuditAction =
-  | 'annulation' | 'remise' | 'offert' | 'tiroir' | 'ouverture_caisse' | 'z' | 'autorisation';
+  | 'annulation' | 'correction' | 'remise' | 'offert' | 'tiroir' | 'ouverture_caisse' | 'z' | 'autorisation';
 
 export const AUDIT_LABELS: Record<string, string> = {
   annulation: 'Commande annulée',
+  correction: 'Commande corrigée',
   remise: 'Remise',
   offert: 'Offert',
   tiroir: 'Tiroir ouvert à la main',

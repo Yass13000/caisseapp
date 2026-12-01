@@ -107,6 +107,21 @@ const CashSessionModal = ({
         }
       } catch { /* sans effet sur le Z */ }
 
+      // Commandes payées puis annulées (remboursées) et commandes corrigées : information du Z,
+      // déjà hors chiffre d'affaires. Lecture à part : si elle échoue, le Z reste identique.
+      let refundCount = 0, refundTotal = 0, correctionCount = 0;
+      try {
+        const [refunds, corrections] = await Promise.all([
+          supabase.from('orders').select('refund_amount').eq('session_id', sessionId).eq('status', 'Annulée').eq('payment_status', 'refunded'),
+          supabase.from('orders').select('id', { count: 'exact', head: true }).eq('session_id', sessionId).not('corrected_at', 'is', null).neq('status', 'Annulée'),
+        ]);
+        if (!refunds.error && refunds.data) {
+          refundCount = refunds.data.length;
+          refundTotal = round2(refunds.data.reduce((t: number, r: any) => t + round2(r.refund_amount || 0), 0));
+        }
+        if (!corrections.error) correctionCount = corrections.count || 0;
+      } catch { /* sans effet sur le Z */ }
+
       // Livraisons encore à régler (payées au livreur, pas encore validées) : rappel avant le Z
       const { data: unpaidDeliveries } = await supabase
         .from('orders')
@@ -195,6 +210,9 @@ const CashSessionModal = ({
         openingFloat: openingFloatVal,
         expectedCash: expectedCashVal,
         staffBreakdown,
+        refundCount,
+        refundTotal,
+        correctionCount,
         openedByName: session.opened_by_name || null
       };
 
@@ -536,6 +554,17 @@ const CashSessionModal = ({
                       ) : null;
                     })()}
                   </div>
+                </div>
+              )}
+
+              {(sessionReport.refundCount > 0 || sessionReport.correctionCount > 0) && (
+                <div className="bg-white px-4 py-3 rounded-xl border border-slate-200 shadow-xs flex flex-wrap gap-x-8 gap-y-1 text-sm">
+                  {sessionReport.refundCount > 0 && (
+                    <span className="text-slate-600">Annulations <span className="font-bold text-slate-900 tabular-nums">{sessionReport.refundCount} · {Number(sessionReport.refundTotal).toFixed(2)} €</span></span>
+                  )}
+                  {sessionReport.correctionCount > 0 && (
+                    <span className="text-slate-600">Corrections <span className="font-bold text-slate-900 tabular-nums">{sessionReport.correctionCount}</span></span>
+                  )}
                 </div>
               )}
 

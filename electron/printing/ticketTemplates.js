@@ -540,6 +540,18 @@ function buildZReportHtml(reportData, widthMm = '72') {
           <span>Panier Moyen :</span>
           <span>${avgBasket} €</span>
         </div>
+        ${Number(reportData.refundCount || 0) > 0 ? `
+        <div class="row">
+          <span>Annulations (remb.) :</span>
+          <span>${Number(reportData.refundCount)} / ${Number(reportData.refundTotal || 0).toFixed(2)} €</span>
+        </div>
+        ` : ''}
+        ${Number(reportData.correctionCount || 0) > 0 ? `
+        <div class="row">
+          <span>Corrections :</span>
+          <span>${Number(reportData.correctionCount)}</span>
+        </div>
+        ` : ''}
 
         <hr />
 

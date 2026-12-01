@@ -167,3 +167,23 @@ p, span, h1, h2, h3, div, button {
 .sonner-toaster, [data-sonner-toaster] {
   z-index: 999999 !important;
 }
+/* =========================================
+   STYLE STUDIO (écrans de gestion) — mêmes variables que la borne
+   ========================================= */
+.studio {
+  --st-bg: #0B0B0D;
+  --st-card: #161619;
+  --st-raised: #202024;
+  --st-line: rgba(255, 255, 255, 0.07);
+  --st-text: #F4F4F6;
+  --st-text-2: #9C9CA3;
+  --st-text-3: #64646B;
+  --st-accent: #2BD67B;
+  --st-warn: #FFB224;
+  --st-danger: #FF5A5F;
+  background: var(--st-bg);
+  color: var(--st-text);
+  font-family: 'BorneSans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'tnum' 1;
+}

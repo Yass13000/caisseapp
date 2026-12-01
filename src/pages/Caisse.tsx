@@ -11,8 +11,15 @@ import {
   fetchOptionGroupMapping, 
   buildClientReceiptPayload, 
   buildKitchenReceiptPayload,
-  kitchenCustomerName
+  kitchenCustomerName,
+  stripComplementFromAddress
 } from '@/lib/orderFormatter';
+import { CorrectionSheet, type DiffMethod } from '@/components/PaidOrderSheets';
+import { useBorneKitchenPrinting } from '@/lib/borneKitchenPrint';
+import {
+  paymentBreakdown, paymentFieldsFor, allocateRefund, correctPaidOrder, correctionErrorMessage,
+  correctBlockReason, fetchOpenSession, euros, type PayBreakdown
+} from '@/lib/paidOrderCorrection';
 
 import { 
   Trash2, Delete, Settings, Lock, 
@@ -43,11 +50,11 @@ import { DeliveryModalCaisse } from '@/components/DeliveryModalCaisse';
 import PosSetup from '@/components/PosSetup';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { announceDevicePresence, newDeviceId } from '@/lib/devicePresence';
-import { buildLoadedCartItem, normalizeLinesForSave, tillLineTotal, extractRealProductId, mapOrderItemsForTill, orderItemName } from '@/lib/loadedOrderPricing';
+import { buildLoadedCartItem, normalizeLinesForSave, tillLineTotal, extractRealProductId, mapOrderItemsForTill, orderItemName, extractOrderItems } from '@/lib/loadedOrderPricing';
 import { publishCustomerCart, publishCustomerPayment, showCustomerThanks } from '@/lib/customerDisplay';
 import { isCategoryOpen, categoryScheduleLabel, hasCategorySchedule } from '@/lib/categorySchedule';
 import { TapToPayIcon, publicAsset } from '@/components/MaskIcon';
-import { refreshStaff, resolvePin, loginStaffOnline, setCurrentUser, useCurrentUser, staffOrderFields, logAction } from '@/lib/staff';
+import { refreshStaff, resolvePin, loginStaffOnline, setCurrentUser, useCurrentUser, getCurrentUser, staffOrderFields, logAction } from '@/lib/staff';
 import PermissionGate, { requirePermission } from '@/components/PermissionGate';
 
 export interface Product {
@@ -885,6 +892,24 @@ const Caisse = () => {
   // true = la commande rechargée a été créée sur la caisse (son bon cuisine est déjà sorti à la mise en attente)
   const loadedOrderFromCaisseRef = useRef<boolean>(true);
 
+  // ── Correction d'une commande DÉJÀ PAYÉE (historique → Modifier) ──
+  // Le ticket contient la commande ; « Payer » ouvre la fenêtre de correction : seul l'écart
+  // est encaissé ou rendu. Active tant que le ticket est relié à cette commande.
+  const [correction, setCorrection] = useState<null | {
+    order: any;            // ligne de la commande telle que chargée (contrôle « modifiée ailleurs »)
+    number: string;
+    oldCents: number;
+    paid: PayBreakdown;
+    orderType: string;
+    comment: string;
+  }>(null);
+  const [correctionSheetOpen, setCorrectionSheetOpen] = useState(false);
+  const [correctionBusy, setCorrectionBusy] = useState(false);
+  const [correctionError, setCorrectionError] = useState('');
+  // Écart déjà payé par carte sur le TPE (correction à réenregistrer sans redébiter)
+  const [correctionCharged, setCorrectionCharged] = useState<null | { code: string; method: DiffMethod }>(null);
+  const correctionLockRef = useRef(false);
+
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -1024,6 +1049,21 @@ const Caisse = () => {
   }, []);
   const activeDeliveryFee = orderType === 'LIVRAISON' ? (parseFloat(deliveryFee) || 0) : 0;
   const finalTotal = subtotal + activeDeliveryFee;
+
+  // Tickets cuisine des commandes payées à la borne (même caisse verrouillée)
+  useBorneKitchenPrinting(posRestoId, isOnline);
+
+  const correctionActive = !!correction && loadedOrderId != null && String(loadedOrderId) === String(correction.order.id);
+  const correctionActiveRef = useRef(false);
+  correctionActiveRef.current = correctionActive;
+  // Ticket vidé ou relié à une autre commande : la correction s'arrête (sauf paiement CB déjà accepté)
+  useEffect(() => {
+    if (correction && !correctionActive && !correctionCharged) {
+      setCorrection(null);
+      setCorrectionSheetOpen(false);
+      setCorrectionError('');
+    }
+  }, [correction, correctionActive, correctionCharged]);
 
   // Écran client (second écran) : panier en direct
   useEffect(() => {
@@ -1574,6 +1614,195 @@ const Caisse = () => {
     }, 150);
   };
 
+  // ── Correction d'une commande payée ──────────────────────────────────────
+  const ORDER_TYPE_BY_ID: Record<string, string> = {
+    [ORDER_TYPE_ID.SUR_PLACE]: 'SUR PLACE', [ORDER_TYPE_ID.EMPORTER]: 'EMPORTER', [ORDER_TYPE_ID.LIVRAISON]: 'LIVRAISON',
+  };
+
+  /** Historique → Modifier : la commande payée revient dans le ticket. */
+  const handleCorrectPaidOrder = async (order: any) => {
+    if (hasActiveOrderData && String(loadedOrderId ?? '') !== String(order.id)) {
+      customToast("Terminez ou videz le ticket en cours d'abord", "error");
+      return;
+    }
+    if (!isOnline) { customToast("Hors ligne : correction impossible", "error"); return; }
+    const restoId = getActiveRestaurantId();
+    let mapping: Record<string, string> = {};
+    try { mapping = await fetchOptionGroupMapping(extractOrderItems(order.order_details), restoId || RESTAURANT_ID); } catch { /* noms d'options seulement */ }
+    let items: any[] = [];
+    try { items = mapOrderItemsForTill(order, mapping); } catch { items = []; }
+    if (items.length === 0) { customToast("Commande vide ou illisible", "error"); return; }
+
+    const orderTypeLabel = ORDER_TYPE_BY_ID[order.order_type_id] || 'SUR PLACE';
+    const complement = order.customer_address_complement || order.address_complement || '';
+    const clientInfo = {
+      name: order.customer_name || '',
+      phone: order.customer_phone || '',
+      address: stripComplementFromAddress(order.customer_address || '', complement),
+      additionalInfo: complement,
+      address_complement: complement,
+      customer_address_complement: complement,
+      comment: order.comment || '',
+      notes: order.comment || '',
+      fee: order.delivery_fee || 0,
+    };
+    setIsHistoryOpen(false);
+    setCorrectionCharged(null);
+    setCorrectionError('');
+    setCorrectionSheetOpen(false);
+    handleLoadOrderIntoCart(items, order.id, orderTypeLabel, clientInfo, false);
+    setCorrection({
+      order,
+      number: String(order.order_number || order.id),
+      oldCents: Math.round((Number(order.total_price) || 0) * 100),
+      paid: paymentBreakdown(order),
+      orderType: orderTypeLabel,
+      comment: String(order.comment || ''),
+    });
+  };
+
+  /** « Payer » pendant une correction : fenêtre avant / après / écart. */
+  const openCorrectionSheet = () => {
+    if (!correctionActive || !correction) return;
+    if (cartState.items.filter(Boolean).length === 0) { customToast("Ticket vide : annulez la commande depuis l'historique", "error"); return; }
+    const newCents = Math.round(finalTotal * 100);
+    const unchanged = isLoadedUnchanged() && newCents === correction.oldCents
+      && orderType === correction.orderType && ticketCommentRef.current.trim() === correction.comment.trim();
+    if (unchanged && !correctionCharged) { customToast("Aucun changement", "error"); return; }
+    setCorrectionError('');
+    setCorrectionSheetOpen(true);
+  };
+
+  const resetAfterCorrection = () => {
+    setCorrectionSheetOpen(false);
+    setCorrectionCharged(null);
+    setCorrection(null);
+    clearCart();
+    setLoadedOrderId(null);
+    setDeliveryFee(0);
+    setClientInfo(null);
+    clientInfoRef.current = null;
+    setOrderType(getDefaultOrderType());
+  };
+
+  const confirmCorrection = async (method: DiffMethod | null) => {
+    if (!correction || !correctionActive || correctionLockRef.current) return;
+    correctionLockRef.current = true;
+    setCorrectionBusy(true);
+    setCorrectionError('');
+    try {
+      const restoId = getActiveRestaurantId();
+      if (!restoId) throw new Error("Caisse non reliée à un restaurant");
+      const newCents = Math.round(finalTotal * 100);
+      const delta = newCents - correction.oldCents;
+      const diffMethod: DiffMethod | null = delta > 0 ? (correctionCharged?.method || method || 'cash') : null;
+
+      // 1. Contrôle avant tout mouvement d'argent : commande inchangée, payée, journée ouverte
+      if (!correctionCharged) {
+        const { data: fresh, error } = await supabase.from('orders').select('*').eq('id', correction.order.id).maybeSingle();
+        if (error) throw new Error("Connexion impossible : réessayez");
+        const session = await fetchOpenSession(restoId);
+        const block = correctBlockReason(fresh, session);
+        if (block) throw new Error(block);
+        if (JSON.stringify(fresh.order_details) !== JSON.stringify(correction.order.order_details)
+            || Math.round((Number(fresh.total_price) || 0) * 100) !== correction.oldCents) {
+          throw new Error("MODIFIEE_AILLEURS");
+        }
+      }
+
+      // 2. Écart à payer par carte sur le TPE Solo (une seule fois, même si l'enregistrement échoue)
+      let txCode = correctionCharged?.code || '';
+      if (delta > 0 && diffMethod === 'card' && !correctionCharged) {
+        const reader = isSoloEnabled() ? getSelectedReader() : null;
+        if (reader) {
+          if (soloBusyRef.current) return;
+          soloBusyRef.current = true;
+          try {
+            const outcome = await new Promise<SoloPaymentOutcome>((resolve) => setSoloPayment({ reader, amountCents: delta, resolve }));
+            setSoloPayment(null);
+            if (!outcome.ok) return; // refus / abandon : rien n'est enregistré
+            txCode = outcome.code || 'TPE';
+            setCorrectionCharged({ code: txCode, method: 'card' });
+          } finally {
+            soloBusyRef.current = false;
+          }
+        }
+      }
+
+      // 3. Nouvelle répartition de l'argent : ce qui était payé ± l'écart
+      const paid = correction.paid;
+      let next: PayBreakdown = { ...paid };
+      let refund: PayBreakdown | null = null;
+      if (delta > 0) {
+        next = diffMethod === 'card' ? { ...paid, card: paid.card + delta } : { ...paid, cash: paid.cash + delta };
+      } else if (delta < 0) {
+        refund = allocateRefund(paid, -delta);
+        next = { cash: paid.cash - refund.cash, card: paid.card - refund.card, tr: paid.tr - refund.tr };
+      }
+      const fields = paymentFieldsFor(next);
+      const kitchenDelta = computeKitchenDelta();
+      const note = delta > 0
+        ? `+${(delta / 100).toFixed(2)} € ${diffMethod === 'card' ? 'CB' : 'Espèces'}${txCode && txCode !== 'TPE' ? ` (${txCode})` : ''}`
+        : delta < 0
+          ? `-${(-delta / 100).toFixed(2)} € rendu${refund ? ` (${[refund.cash ? `Espèces ${(refund.cash / 100).toFixed(2)}` : '', refund.card ? `CB ${(refund.card / 100).toFixed(2)}` : '', refund.tr ? `TR ${(refund.tr / 100).toFixed(2)}` : ''].filter(Boolean).join(' + ')})` : ''}`
+          : 'Même montant';
+      const savedLines = normalizeLinesForSave(JSON.parse(JSON.stringify(cartState.items)), optionGroupMapping);
+      const effectiveClient = clientInfoRef.current || clientInfo;
+      const comment = ticketCommentRef.current.trim() || null;
+
+      const result = await correctPaidOrder({
+        orderId: correction.order.id,
+        restaurantId: restoId,
+        expectedDetails: correction.order.order_details,
+        expectedTotal: Number(correction.order.total_price) || 0,
+        next: {
+          order_details: savedLines,
+          total_price: newCents / 100,
+          payment_method: fields.payment_method,
+          cash_amount: fields.cash_amount,
+          order_type_id: ORDER_TYPE_IDS[orderType],
+          delivery_fee: activeDeliveryFee,
+          comment,
+          // Nouveaux produits : la cuisine reçoit la commande à préparer (comme une commande rouverte)
+          status: kitchenDelta && kitchenDelta.added.length > 0 ? 'Nouvelle' : null,
+          note,
+        },
+        staff: getCurrentUser()?.name || null,
+      });
+
+      // 4. Enregistré : argent, tickets, trace
+      const cashMoves = (delta > 0 && diffMethod === 'cash') || (refund?.cash || 0) > 0;
+      if (cashMoves) openCashDrawer(true);
+      const number = result?.order_number || correction.number;
+      const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
+      let receiptPrint: Promise<void> = Promise.resolve();
+      if (getSecureSetting('auto_print_receipt', 'true') !== 'false') {
+        receiptPrint = generateAndPrintReceipt(restaurantInfo, number, orderType, fields.payment_method, savedLines, subtotal, activeDeliveryFee, newCents / 100, fields.cash_amount, effectiveClient, optionGroupMapping);
+      }
+      if (isKitchenTicketEnabled && kitchenDelta) {
+        receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(number, comment || '', effectiveClient?.name || '', kitchenDelta); }, 500));
+      }
+      logAction('correction', { orderId: correction.order.id, sessionId: correction.order.session_id, details: {
+        numero: number, avant: correction.oldCents / 100, apres: newCents / 100, ecart: delta / 100,
+        moyen: delta > 0 ? diffMethod : null,
+        rendu_especes: refund ? refund.cash / 100 : 0, rendu_cb: refund ? refund.card / 100 : 0, rendu_tr: refund ? refund.tr / 100 : 0,
+        code_tpe: txCode || null,
+      } });
+      toast.success(
+        delta > 0 ? `Correction ${number} · encaissé ${euros(delta)}`
+          : delta < 0 ? `Correction ${number} · rendre ${euros(-delta)}`
+          : `Correction ${number} enregistrée`,
+        { duration: 4000 }
+      );
+      resetAfterCorrection();
+    } catch (e: any) {
+      setCorrectionError(correctionErrorMessage(e));
+    } finally {
+      correctionLockRef.current = false;
+      setCorrectionBusy(false);
+    }
+  };
+
   // ── Recommander une ancienne commande d'un client (fiche livraison) ──
   // Ajoute les lignes au ticket (sans vider le panier) aux prix de la commande, comme le suivi des
   // commandes. Sont écartés : produits supprimés ou indisponibles, lignes dont une option n'est plus
@@ -1782,6 +2011,7 @@ const Caisse = () => {
     cashAmount: number = 0,
     discount: { amount: number; label: string; reason: string } | null = null
   ) => {
+    if (correctionActiveRef.current) return;
     const reader = isSoloEnabled() ? getSelectedReader() : null;
     let cardCents = 0;
     if (reader) {
@@ -1850,6 +2080,8 @@ const Caisse = () => {
       ? [...receiptLines, { name: `REMISE ${discount.label}`, quantity: 1, price: -discountAmount, isSolo: false }]
       : receiptLines;
     if (cartState.items.length === 0) return;
+    // Commande payée en cours de correction : jamais réencaissée en entier
+    if (correctionActiveRef.current) return;
     
     // 🛑 Verrou synchrone immédiat : bloque tout double-clic ou rebond tactile
     if (isSubmittingRef.current || isProcessing) return;
@@ -2134,6 +2366,7 @@ const Caisse = () => {
 
   const processPendingOrder = async (deliveryPay?: DeliveryPayChoice | null) => {
     if (cartState.items.length === 0) return;
+    if (correctionActiveRef.current) { customToast("Correction en cours : validez avec Payer", "error"); return; }
     
     if (isSubmittingRef.current || isProcessing) return;
     isSubmittingRef.current = true;
@@ -2698,6 +2931,12 @@ const Caisse = () => {
               )}
             </div>
 
+            {correctionActive && correction && (
+              <div className="flex items-center justify-between gap-2 mb-2 px-3 h-10 rounded-xl bg-gray-900 text-white">
+                <span className="text-sm font-bold truncate">Correction {correction.number}</span>
+                <span className="text-sm text-gray-300 tabular-nums whitespace-nowrap">Payé {euros(correction.oldCents)}</span>
+              </div>
+            )}
             <div className="flex justify-between items-end mb-3">
               <span className="text-gray-400 font-bold text-xs uppercase tracking-wider">Total</span>
               <span className="text-2xl font-black whitespace-nowrap" style={{ color: themeColors.secondary }}>{finalTotal.toFixed(2)} €</span>
@@ -2705,7 +2944,7 @@ const Caisse = () => {
             
             <div className="flex gap-2">
               <button 
-                disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current} 
+                disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current || correctionActive} 
                 onClick={() => processPendingOrder()} 
                 className="w-16 bg-orange-50 text-orange-500 flex items-center justify-center rounded-xl hover:bg-orange-100 active:scale-95 disabled:opacity-50 transition-all border border-orange-100 cursor-pointer" 
                 title="Mettre en attente de paiement (Impression Cuisine uniquement)"
@@ -2714,12 +2953,12 @@ const Caisse = () => {
               </button>
 
               <button 
-                disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current} 
-                onClick={async () => { if (!(await requirePermission('encaisser'))) return; if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else setIsPaymentModalOpen(true); }} 
+                disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current || correctionBusy} 
+                onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else setIsPaymentModalOpen(true); }} 
                 className="flex-1 text-white font-black text-xl py-3 rounded-xl shadow-md active:scale-95 disabled:opacity-50 transition-transform uppercase tracking-wider cursor-pointer" 
-                style={{ backgroundColor: themeColors.primary }}
+                style={{ backgroundColor: correctionActive ? '#111827' : themeColors.primary }}
               >
-                PAYER
+                {correctionActive ? 'VALIDER' : 'PAYER'}
               </button>
 
               <button 
@@ -2784,7 +3023,7 @@ const Caisse = () => {
             {/* Paiement carte en un geste : tout le montant en « Carte bancaire » */}
             <button
               disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current}
-              onClick={async () => { if (!(await requirePermission('encaisser'))) return; if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else payWithTerminal('Carte bancaire', 0); }}
+              onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else payWithTerminal('Carte bancaire', 0); }}
               className="w-[56px] h-[56px] mx-auto flex items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm hover:bg-blue-700 active:scale-95 disabled:bg-gray-700/50 disabled:text-gray-500 disabled:cursor-not-allowed transition-all cursor-pointer"
               title="Paiement carte (montant total)"
               aria-label="Paiement carte"
@@ -2955,7 +3194,30 @@ const Caisse = () => {
       <PermissionGate />
       {isDashboardOpen && <OrdersDashboardModal onClose={() => setIsDashboardOpen(false)} />}
       {isOrderTrackerOpen && <OrderTrackerModal onClose={() => setIsOrderTrackerOpen(false)} onLoadOrder={handleLoadOrderIntoCart} />}
-      {isHistoryOpen && <OrderHistoryModal onClose={() => setIsHistoryOpen(false)} />}
+      {isHistoryOpen && <OrderHistoryModal onClose={() => setIsHistoryOpen(false)} onCorrectOrder={handleCorrectPaidOrder} onOpenDrawer={() => openCashDrawer(true)} />}
+      {correctionSheetOpen && correctionActive && correction && !soloPayment && (
+        <CorrectionSheet
+          orderNumber={correction.number}
+          oldCents={correction.oldCents}
+          newCents={Math.round(finalTotal * 100)}
+          paid={correction.paid}
+          busy={correctionBusy}
+          error={correctionError}
+          chargedCode={correctionCharged?.code ?? null}
+          lockedMethod={correctionCharged?.method ?? null}
+          onClose={() => {
+            if (correctionBusy) return;
+            if (correctionCharged) {
+              // Carte débitée mais correction non enregistrée : à rembourser, jamais perdu de vue
+              toast.error(`Carte ${euros(Math.max(0, Math.round(finalTotal * 100) - correction.oldCents))} acceptée sans correction : remboursez-la sur le TPE (${correctionCharged.code})`, { duration: 15000 });
+              logAction('correction', { orderId: correction.order.id, details: { numero: correction.number, abandon: true, code_tpe: correctionCharged.code } });
+              setCorrectionCharged(null);
+            }
+            setCorrectionSheetOpen(false);
+          }}
+          onConfirm={confirmCorrection}
+        />
+      )}
       {isStockOpen && (
         <StockModal 
           onClose={() => {

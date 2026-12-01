@@ -27,10 +27,24 @@ import { toast } from 'sonner';
 import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildKitchenReceiptPayload, kitchenCustomerName, flattenTicketComment } from '@/lib/orderFormatter';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { MaskIcon } from '@/components/MaskIcon';
+import { requirePermission } from '@/components/PermissionGate';
+import { getCurrentUser, logAction } from '@/lib/staff';
+import { CancelPaidOrderSheet } from '@/components/PaidOrderSheets';
+import { cancelBlockReason, correctBlockReason, fetchOpenSession, isArchiveCopy, isKitchenDone, euros, totalOf } from '@/lib/paidOrderCorrection';
+
+const getSecureSetting = (key: string, defaultValue: any) => {
+  if ((window as any).electronAPI?.getSetting) return (window as any).electronAPI.getSetting(key, defaultValue);
+  const local = localStorage.getItem(key);
+  return local === null || local === undefined ? defaultValue : local;
+};
 
 interface OrderHistoryModalProps {
   onClose: () => void;
   restaurantName?: string; 
+  /** Commande payée à corriger : la caisse la recharge dans le ticket */
+  onCorrectOrder?: (order: any) => void;
+  /** Remboursement en espèces : ouvrir le tiroir */
+  onOpenDrawer?: () => void;
 }
 
 const TYPE_ICONS: Record<string, string> = {
@@ -70,8 +84,12 @@ const getItemTotal = (item: any, groupMapping: Record<string, string> = {}) => {
   return (basePrice + optsPrice) * (item.quantity || 1);
 };
 
-const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT" }: OrderHistoryModalProps) => {
+const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCorrectOrder, onOpenDrawer }: OrderHistoryModalProps) => {
   const [orders, setOrders] = useState<any[]>([]);
+  // Session de caisse ouverte : seules ses commandes payées peuvent être annulées ou corrigées
+  const [openSessionId, setOpenSessionId] = useState<string | null | undefined>(undefined);
+  const [cancelTarget, setCancelTarget] = useState<any | null>(null);
+  const actionBusyRef = useRef(false);
   const [isLoading, setIsLoading] = useState(true);
   const [expandedOrderId, setExpandedOrderId] = useState<string | number | null>(null);
   const [optionGroupMapping, setOptionGroupMapping] = useState<Record<string, string>>({});
@@ -183,7 +201,15 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT" }: Ord
         .order('created_at', { ascending: sortOrder === 'asc' });
 
       if (error) throw error;
-      setOrders(data || []);
+      // Même heure : la commande corrigée avant son archive « Avant correction »
+      const dir = sortOrder === 'asc' ? 1 : -1;
+      const sorted = [...(data || [])].sort((a: any, b: any) => {
+        const ta = new Date(a.created_at).getTime(), tb = new Date(b.created_at).getTime();
+        if (ta !== tb) return (ta - tb) * dir;
+        return (isArchiveCopy(a) ? 1 : 0) - (isArchiveCopy(b) ? 1 : 0);
+      });
+      setOrders(sorted);
+      setOpenSessionId(await fetchOpenSession(activeRestoId));
     } catch {
       toast.error("Erreur lors du chargement de l'historique");
     } finally {
@@ -437,6 +463,122 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT" }: Ord
       console.error("Erreur impression cuisine historique :", err);
       toast.error("Erreur lors de l'impression du bon cuisine");
     }
+  };
+
+  const activeRestoIdNow = () => (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null)
+    || localStorage.getItem('pos_restaurant_id') || RESTAURANT_ID;
+
+  // Ticket cuisine « ANNULÉE » (commande pas encore sortie de la cuisine)
+  const printKitchenCancel = async (order: any) => {
+    if (!(window as any).electronAPI?.printReceipt) return;
+    if (getSecureSetting('print_kitchen_ticket', 'true') === 'false' || isKitchenDone(order)) return;
+    try {
+      const items = extractItemsSafely(order.order_details);
+      if (items.length === 0) return;
+      let orderType = 'SUR PLACE';
+      if (order.order_type_id === ORDER_TYPE_ID.EMPORTER) orderType = 'EMPORTER';
+      if (order.order_type_id === ORDER_TYPE_ID.LIVRAISON) orderType = 'LIVRAISON';
+      const payload = buildKitchenReceiptPayload({
+        orderNumber: order.order_number || String(order.id).slice(0, 4),
+        orderType,
+        items,
+        groupMapping: optionGroupMapping,
+        orderDate: new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        comment: 'COMMANDE ANNULÉE - NE PAS PRÉPARER',
+        customer_name: kitchenCustomerName(order.customer_name)
+      });
+      payload.comment = 'COMMANDE ANNULÉE - NE PAS PRÉPARER';
+      const printerName = getSecureSetting('imprimante_cuisine', undefined) || undefined;
+      await (window as any).electronAPI.printReceipt(payload, printerName);
+    } catch (err) {
+      console.error("Ticket cuisine d'annulation :", err);
+    }
+  };
+
+  const startCancel = async (order: any) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    try {
+      if (!navigator.onLine) { toast.error('Hors ligne : annulation impossible'); return; }
+      if (!(await requirePermission('annuler'))) return;
+      const session = await fetchOpenSession(activeRestoIdNow());
+      setOpenSessionId(session);
+      const block = cancelBlockReason(order, session);
+      if (block) { toast.error(block); return; }
+      setCancelTarget(order);
+    } finally {
+      actionBusyRef.current = false;
+    }
+  };
+
+  const startCorrect = async (order: any) => {
+    if (actionBusyRef.current || !onCorrectOrder) return;
+    actionBusyRef.current = true;
+    try {
+      if (!navigator.onLine) { toast.error('Hors ligne : correction impossible'); return; }
+      if (!(await requirePermission('annuler'))) return;
+      const session = await fetchOpenSession(activeRestoIdNow());
+      setOpenSessionId(session);
+      const block = correctBlockReason(order, session);
+      if (block) { toast.error(block); return; }
+      // Toujours la version à jour (jamais une ligne affichée depuis plusieurs minutes)
+      const { data: fresh, error } = await supabase.from('orders').select('*').eq('id', order.id).maybeSingle();
+      if (error || !fresh) { toast.error('Commande introuvable : réessayez'); return; }
+      const freshBlock = correctBlockReason(fresh, session);
+      if (freshBlock) { toast.error(freshBlock); fetchHistory(); return; }
+      if (extractItemsSafely(fresh.order_details).length === 0) { toast.error('Commande vide ou illisible'); return; }
+      onCorrectOrder(fresh);
+    } finally {
+      actionBusyRef.current = false;
+    }
+  };
+
+  const handleCancelled = (order: any, refund: any, reason: string) => {
+    setCancelTarget(null);
+    const total = totalOf(refund);
+    toast.success(total > 0 ? `Commande ${order.order_number || ''} annulée · rendre ${euros(total)}` : `Commande ${order.order_number || ''} annulée`);
+    if (refund.cash > 0) onOpenDrawer?.();
+    printKitchenCancel(order);
+    logAction('annulation', { orderId: order.id, sessionId: order.session_id, details: {
+      numero: order.order_number || null, total: order.total_price ?? null, payee: true, motif: reason,
+      rendu_especes: refund.cash / 100, rendu_cb: refund.card / 100, rendu_tr: refund.tr / 100,
+    } });
+    fetchHistory();
+  };
+
+  const renderPaidOrderActions = (order: any) => {
+    if (isCancelledOrder(order)) {
+      const parts = isArchiveCopy(order)
+        ? ['Avant correction']
+        : [order.cancel_reason, order.refund_method ? `Rendu ${order.refund_method.replace(/\./g, ',')} €` : null];
+      if (order.cancelled_by) parts.push(order.cancelled_by);
+      const text = parts.filter(Boolean).join(' · ');
+      return text ? <div className="text-xs font-bold text-red-500 px-1">{text}</div> : null;
+    }
+    if (!order.is_paid) return null;
+    const cancelBlock = cancelBlockReason(order, openSessionId);
+    const correctBlock = correctBlockReason(order, openSessionId);
+    return (
+      <div className="flex items-center gap-2 flex-wrap">
+        {order.corrected_at && <span className="text-xs font-bold text-gray-500 mr-auto">Corrigée{order.correction_note ? ` · ${String(order.correction_note).replace(/(\d)\.(\d)/g, '$1,$2')}` : ''}</span>}
+        {cancelBlock ? (
+          openSessionId !== undefined && <span className="text-xs font-bold text-gray-400 ml-auto">{cancelBlock}</span>
+        ) : (
+          <div className="flex items-center gap-2 ml-auto">
+            {onCorrectOrder && !correctBlock && (
+              <button type="button" onClick={(e) => { e.stopPropagation(); startCorrect(order); }}
+                className="h-11 px-5 rounded-full bg-gray-900 text-white text-sm font-bold active:scale-[0.98] transition-transform cursor-pointer">
+                Modifier
+              </button>
+            )}
+            <button type="button" onClick={(e) => { e.stopPropagation(); startCancel(order); }}
+              className="h-11 px-5 rounded-full bg-red-50 text-red-600 text-sm font-bold active:scale-[0.98] transition-transform cursor-pointer">
+              Annuler
+            </button>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const renderOrderDetails = (detailsRaw: any, order?: any) => {
@@ -843,7 +985,10 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT" }: Ord
                       {expandedOrderId === order.id && (
                         <tr className="bg-gray-50/30">
                           <td colSpan={7} className="px-3 py-2 border-t border-gray-100">
-                            {renderOrderDetails(order.order_details, order)}
+                            <div className="space-y-2">
+                              {renderOrderDetails(order.order_details, order)}
+                              {renderPaidOrderActions(order)}
+                            </div>
                           </td>
                         </tr>
                       )}
@@ -856,6 +1001,15 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT" }: Ord
         </div>
 
       </div>
+      {cancelTarget && (
+        <CancelPaidOrderSheet
+          order={cancelTarget}
+          restaurantId={activeRestoIdNow()}
+          staffName={getCurrentUser()?.name || null}
+          onClose={() => setCancelTarget(null)}
+          onDone={({ refund, reason }) => handleCancelled(cancelTarget, refund, reason)}
+        />
+      )}
     </div>,
     document.body
   );
