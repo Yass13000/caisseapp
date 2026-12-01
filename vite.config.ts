@@ -26,6 +26,9 @@ export default defineConfig({
       workbox: {
         // Cache tous les fichiers statiques de l'app
         globPatterns: ['**/*.{js,css,html,png,svg,otf,woff2,webp}'],
+        // Lien d'installation de la caisse Windows : toujours demandé au serveur (redirection vers
+        // l'installateur), jamais remplacé par la caisse en cache
+        navigateFallbackDenylist: [/^\/installer/],
         
         // STRATÉGIE DE CACHE POUR SUPABASE (Plus de freeze d'images)
         runtimeCaching: [
