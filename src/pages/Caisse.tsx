@@ -3231,6 +3231,9 @@ const Caisse = () => {
         <SettingsModal 
           onClose={() => setIsSettingsOpen(false)} 
           currentCategories={categories.map(c => c.name)}
+          restaurantName={restaurantName}
+          restaurantLogo={restaurantLogo}
+          logoBackground={themeColors.secondary}
         />
       )}
       </React.Suspense>

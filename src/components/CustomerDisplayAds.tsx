@@ -3,7 +3,8 @@
 //   Caisse1..5 gérées ici ; Borne1..3 (borne) et Pub1..2 (app) affichées aussi, en lecture seule.
 // Les écrans clients téléchargent les fichiers et les gardent en cache (voir electron/main.js).
 import { useEffect, useRef, useState } from 'react';
-import { Check, Eye, EyeOff, ImagePlus, Loader2, Minus, Monitor, MonitorOff, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Play } from 'lucide-react';
+import { StudioCard, StudioRow, StudioSectionTitle, StudioNote } from '@/components/ui/studio';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
 import {
@@ -49,23 +50,22 @@ const Media = ({ url }: { url: string }) =>
     <img src={url} alt="" className="w-full h-full object-contain" loading="lazy" />
   );
 
-const iconBtn = 'w-11 h-11 rounded-xl flex items-center justify-center active:scale-95 cursor-pointer disabled:opacity-40';
+const pill = 'h-10 px-4 rounded-full text-[14px] font-semibold active:scale-95 transition-transform disabled:opacity-40';
 
 type AdState = 'onscreen' | 'loading' | 'hidden' | 'unknown';
-const STATE_BADGE: Record<AdState, { cls: string; label: string }> = {
-  onscreen: { cls: 'bg-green-600 text-white', label: 'À l’écran' },
-  loading: { cls: 'bg-amber-400 text-slate-900', label: 'Téléchargement…' },
-  hidden: { cls: 'bg-gray-700 text-white', label: 'Masquée' },
-  unknown: { cls: 'bg-black/60 text-white', label: '' },
+const STATE_BADGE: Record<AdState, { color: string; label: string }> = {
+  onscreen: { color: 'var(--st-accent)', label: 'À l’écran' },
+  loading: { color: 'var(--st-warn)', label: 'Téléchargement' },
+  hidden: { color: 'var(--st-text-3)', label: 'Masquée' },
+  unknown: { color: 'transparent', label: '' },
 };
+// Point de couleur + mot (style Studio)
 const StateBadge = ({ state }: { state: AdState }) => {
   const b = STATE_BADGE[state];
   if (!b.label) return null;
   return (
-    <span className={`absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-black ${b.cls}`}>
-      {state === 'onscreen' && <Check size={12} strokeWidth={3} />}
-      {state === 'loading' && <Loader2 size={12} className="animate-spin" />}
-      {state === 'hidden' && <EyeOff size={12} />}
+    <span className="absolute top-2 right-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-medium bg-black/70 text-white">
+      <span className="w-2 h-2 rounded-full" style={{ background: b.color }} />
       {b.label}
     </span>
   );
@@ -213,60 +213,42 @@ const CustomerDisplayAds = () => {
   // Pubs borne et app, affichées aussi sur l'écran client (gérées ailleurs)
   const shared = rowsToAds(rows.map(r => ({ ...r, is_active: true }))).filter(r => adSource(r.nom) !== 'caisse');
 
-  return (
-    <div className="bg-white rounded-[2rem] border border-gray-200 p-6 space-y-6">
-      <div className="flex items-center justify-between gap-4">
-        <div className="text-xl font-black text-secondary uppercase tracking-wide">Pubs</div>
-        <div className="flex items-center gap-2" aria-label="Durée d'une image">
-          <button type="button" aria-label="Moins longtemps" onClick={() => changeDuration(-1)} className={`${iconBtn} bg-gray-100 text-secondary`}><Minus size={18} /></button>
-          <span className="w-14 text-center font-black text-secondary tabular-nums text-lg">{duration}s</span>
-          <button type="button" aria-label="Plus longtemps" onClick={() => changeDuration(1)} className={`${iconBtn} bg-gray-100 text-secondary`}><Plus size={18} /></button>
-        </div>
-      </div>
+  const screenLabel = !api ? 'Caisse Windows seulement'
+    : screen?.open ? 'Allumé' : screen && screen.displays < 2 ? 'Pas de 2e écran' : 'Fermé';
+  const screenTone = !api ? 'idle' : screen?.open ? 'ok' : screen && screen.displays < 2 ? 'idle' : 'warn';
 
-      {/* Où on en est : écran branché, pubs à l'écran / en téléchargement, actualisation */}
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-gray-50 border border-gray-200 p-2">
-        {!api ? (
-          <span className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-gray-200 text-gray-600 font-black text-sm">
-            <MonitorOff size={18} /> Écran client : uniquement sur la caisse (exe)
-          </span>
-        ) : (
-          <>
-            <span className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl font-black text-sm ${
-              screen?.open ? 'bg-green-600 text-white' : screen && screen.displays < 2 ? 'bg-gray-200 text-gray-600' : 'bg-amber-400 text-slate-900'
-            }`}>
-              {screen?.open ? <Monitor size={18} /> : <MonitorOff size={18} />}
-              {screen?.open ? 'Écran client allumé' : screen && screen.displays < 2 ? 'Aucun 2e écran branché' : 'Écran client fermé'}
+  return (
+    <div className="flex flex-col gap-4">
+      <StudioSectionTitle>Pubs</StudioSectionTitle>
+
+      <StudioCard>
+        <StudioRow label="Affichage" value={screenLabel} tone={screenTone as any} />
+        {api && <StudioRow label="À l’écran" value={`${onScreenCount}${loadingCount > 0 ? ` · ${loadingCount} en téléchargement` : ''}`} tone={loadingCount > 0 ? 'warn' : 'ok'} />}
+        <StudioRow
+          label="Durée d’une image"
+          trailing={
+            <span className="flex items-center gap-2" aria-label="Durée d'une image">
+              <button type="button" aria-label="Moins longtemps" onClick={() => changeDuration(-1)} className="w-11 h-11 rounded-full text-[22px] active:scale-95" style={{ background: 'var(--st-raised)' }}>−</button>
+              <span className="w-12 text-center text-[16px] tabular-nums" style={{ color: 'var(--st-text-2)' }}>{duration} s</span>
+              <button type="button" aria-label="Plus longtemps" onClick={() => changeDuration(1)} className="w-11 h-11 rounded-full text-[22px] active:scale-95" style={{ background: 'var(--st-raised)' }}>+</button>
             </span>
-            <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-gray-200 font-black text-sm text-green-700 tabular-nums">
-              <Check size={16} strokeWidth={3} /> {onScreenCount} à l’écran
-            </span>
-            {loadingCount > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-100 font-black text-sm text-amber-800 tabular-nums">
-                <Loader2 size={16} className="animate-spin" /> {loadingCount} en téléchargement
-              </span>
-            )}
-            <span className="ml-auto text-xs font-bold text-gray-400 tabular-nums">
-              {checkedAt ? `Vérifié à ${checkedAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
-            </span>
-            <button
-              type="button"
-              onClick={refreshScreen}
-              disabled={refreshing}
-              className="inline-flex items-center gap-2 h-11 px-4 rounded-xl bg-secondary text-white font-black text-sm active:scale-95 cursor-pointer disabled:opacity-60"
-            >
-              <RefreshCw size={18} className={refreshing ? 'animate-spin' : ''} /> Actualiser l’écran
-            </button>
-          </>
+          }
+        />
+        {api && (
+          <StudioRow
+            label="Actualiser l’écran"
+            value={refreshing ? '…' : checkedAt ? `Vérifié à ${checkedAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : ''}
+            onClick={refreshing ? undefined : refreshScreen}
+          />
         )}
-      </div>
+      </StudioCard>
 
       {loading ? (
-        <div className="h-32 flex items-center justify-center text-gray-400"><Loader2 className="animate-spin" size={28} /></div>
+        <StudioNote>Chargement…</StudioNote>
       ) : (
         <>
           {/* Emplacements de la caisse */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-3 gap-3">
             {CAISSE_AD_SLOTS.map((slot, i) => {
               const row = bySlot(slot);
               const busy = busySlot === slot;
@@ -278,29 +260,28 @@ const CustomerDisplayAds = () => {
                     onClick={() => pick(slot)}
                     disabled={!!busySlot}
                     aria-label={`Ajouter une pub (${slot})`}
-                    className="relative aspect-video rounded-2xl border-2 border-dashed border-gray-300 hover:border-gray-400 bg-gray-50 flex items-center justify-center text-gray-400 active:scale-[0.98] cursor-pointer disabled:cursor-wait"
+                    className="relative aspect-video rounded-[18px] flex items-center justify-center text-[15px] font-semibold active:scale-[0.98] transition-transform disabled:cursor-wait"
+                    style={{ background: 'var(--st-card)', color: 'var(--st-text-2)', boxShadow: 'inset 0 0 0 1px var(--st-line)' }}
                   >
-                    <span className="absolute top-2 left-2 w-8 h-8 rounded-lg bg-gray-200 text-gray-500 font-black text-sm flex items-center justify-center">{i + 1}</span>
-                    {busy ? <Loader2 size={30} className="animate-spin" /> : <ImagePlus size={30} />}
+                    <span className="absolute top-2 left-3 text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>{i + 1}</span>
+                    {busy ? 'Envoi…' : 'Ajouter'}
                   </button>
                 );
               }
               const off = row.is_active === false;
               return (
-                <div key={slot} className={`rounded-2xl border-2 overflow-hidden bg-gray-50 ${off ? 'border-dashed border-gray-300' : 'border-gray-200'}`}>
+                <div key={slot} className="rounded-[18px] overflow-hidden" style={{ background: 'var(--st-card)' }}>
                   <div className={`relative aspect-video bg-black ${off ? 'opacity-40' : ''}`}>
                     <Media url={row.image_url!} />
-                    <span className="absolute top-2 left-2 w-8 h-8 rounded-lg bg-black/60 text-white font-black text-sm flex items-center justify-center">{i + 1}</span>
+                    <span className="absolute top-2 left-2 w-7 h-7 rounded-full bg-black/70 text-white text-[13px] font-semibold flex items-center justify-center">{i + 1}</span>
                     <StateBadge state={adState(row)} />
-                    {busy && <span className="absolute inset-0 bg-black/40 flex items-center justify-center text-white"><Loader2 size={30} className="animate-spin" /></span>}
+                    {busy && <span className="absolute inset-0 bg-black/50 flex items-center justify-center text-white text-[14px]">Envoi…</span>}
                   </div>
                   <div className="p-2 flex items-center justify-between gap-1">
-                    <button type="button" aria-label="Remplacer" onClick={() => pick(slot)} disabled={!!busySlot} className={`${iconBtn} bg-white border border-gray-200 text-secondary`}><RefreshCw size={19} /></button>
+                    <button type="button" onClick={() => pick(slot)} disabled={!!busySlot} className={pill} style={{ background: 'var(--st-raised)', color: 'var(--st-text)' }}>Changer</button>
                     <div className="flex gap-1">
-                      <button type="button" aria-label={off ? 'Afficher' : 'Masquer'} onClick={() => toggle(row)} disabled={!!busySlot} className={`${iconBtn} bg-white border border-gray-200 text-secondary`}>
-                        {off ? <EyeOff size={19} /> : <Eye size={19} />}
-                      </button>
-                      <button type="button" aria-label="Supprimer" onClick={() => remove(row)} disabled={!!busySlot} className={`${iconBtn} bg-red-50 text-red-600`}><Trash2 size={19} /></button>
+                      <button type="button" onClick={() => toggle(row)} disabled={!!busySlot} className={pill} style={{ color: 'var(--st-text-2)' }}>{off ? 'Afficher' : 'Masquer'}</button>
+                      <button type="button" onClick={() => remove(row)} disabled={!!busySlot} className={pill} style={{ color: 'var(--st-danger)' }}>Retirer</button>
                     </div>
                   </div>
                 </div>
@@ -310,13 +291,14 @@ const CustomerDisplayAds = () => {
 
           {/* Pubs borne et app (lecture seule) */}
           {shared.length > 0 && (
-            <div className="pt-5 border-t border-gray-100">
+            <div>
+              <StudioSectionTitle>Pubs borne et appli</StudioSectionTitle>
               <div className="grid grid-cols-5 gap-3">
                 {shared.map(row => {
                   const masked = hiddenIds.has(String(row.id));
                   const off = rows.find(r => r.id === row.id)?.is_active === false || masked;
                   return (
-                    <div key={row.id} className={`relative aspect-video rounded-xl overflow-hidden bg-black ${off ? 'opacity-40' : ''}`}>
+                    <div key={row.id} className={`relative aspect-video rounded-[14px] overflow-hidden bg-black ${off ? 'opacity-40' : ''}`}>
                       <Media url={row.image_url!} />
                       <StateBadge state={adState(rows.find(r => r.id === row.id))} />
                       {/* Masquer sur l'écran client (la pub reste sur la borne / l'app) */}
@@ -324,13 +306,12 @@ const CustomerDisplayAds = () => {
                         type="button"
                         onClick={() => toggleShared(row.id)}
                         aria-label={masked ? 'Afficher sur l’écran client' : 'Masquer sur l’écran client'}
-                        title={masked ? 'Afficher sur l’écran client' : 'Masquer sur l’écran client'}
-                        className="absolute bottom-1.5 right-1.5 w-10 h-10 rounded-lg bg-white/90 text-secondary flex items-center justify-center active:scale-95 cursor-pointer opacity-100"
+                        className="absolute bottom-1.5 right-1.5 h-8 px-3 rounded-full bg-black/70 text-white text-[12px] font-semibold active:scale-95"
                       >
-                        {masked ? <EyeOff size={18} /> : <Eye size={18} />}
+                        {masked ? 'Afficher' : 'Masquer'}
                       </button>
-                      <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-md bg-black/60 text-white font-black text-[11px] uppercase tracking-wider">
-                        {adSource(row.nom) === 'borne' ? 'Borne' : 'App'}
+                      <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/70 text-white text-[11px] font-medium">
+                        {adSource(row.nom) === 'borne' ? 'Borne' : 'Appli'}
                       </span>
                     </div>
                   );

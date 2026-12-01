@@ -3,8 +3,7 @@
 // On peut quand même en forcer une ; si elle est débranchée, la caisse reprend l'automatique.
 // Une carte par rôle : ticket client, bon cuisine, rapports Z/X, livraison.
 import React, { useCallback, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { RefreshCw, Check, Printer, X } from 'lucide-react';
+import { StudioButton, StudioChoice, StudioInput, StudioNote, StudioSheet, StudioStatus, type StudioTone } from '@/components/ui/studio';
 import { toast } from 'sonner';
 import { ensureAndroidPrinting } from '@/lib/androidPrinting';
 
@@ -147,23 +146,25 @@ const TicketPrinterCard: React.FC<Props> = ({ title, role, savedName, onSave, au
   const selectedInfo = info?.printers.find((p) => p.name === selected);
   const last = info?.lastPrint;
 
-  let statusText = 'Recherche de l’imprimante…';
-  let statusColor = 'bg-zinc-300';
+  let statusText = 'Recherche…';
+  let statusTone: StudioTone = 'idle';
+  let problem = '';
   if (info) {
     if (!selected) {
-      statusText = info.errors?.length
-        ? `Recherche en échec : ${info.errors[0]}`
-        : 'Aucune imprimante ticket trouvée : branchez-la puis « Actualiser »';
-      statusColor = 'bg-rose-500';
+      statusText = 'Aucune imprimante';
+      statusTone = 'danger';
+      problem = info.errors?.length ? `Recherche en échec : ${info.errors[0]}` : 'Branchez l’imprimante puis touchez Actualiser.';
     } else if (last?.ok === false && last.printer === selected) {
-      statusText = `Dernière impression échouée à ${timeLabel(last.at)} : ${last.error || 'erreur'}`;
-      statusColor = 'bg-rose-500';
+      statusText = `Échec à ${timeLabel(last.at)}`;
+      statusTone = 'danger';
+      problem = last.error || 'La dernière impression a échoué.';
     } else if (info.reason === 'remplacement') {
-      statusText = `« ${savedName} » est introuvable : la caisse imprime sur « ${selected} »`;
-      statusColor = 'bg-amber-400';
+      statusText = 'Remplacée';
+      statusTone = 'warn';
+      problem = `« ${savedName} » est introuvable, la caisse imprime sur « ${selected} ».`;
     } else {
-      statusText = last?.ok && last.printer === selected ? `Prête · dernier ticket imprimé à ${timeLabel(last.at)}` : 'Prête';
-      statusColor = 'bg-emerald-500';
+      statusText = last?.ok && last.printer === selected ? `Prête · ${timeLabel(last.at)}` : 'Prête';
+      statusTone = 'ok';
     }
   }
 
@@ -172,151 +173,81 @@ const TicketPrinterCard: React.FC<Props> = ({ title, role, savedName, onSave, au
 
   return (
     <>
-      <div className="px-5 py-4 border-b border-zinc-100 last:border-b-0">
-        <div className="flex items-start gap-4">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 bg-zinc-800 text-white">
-            <Printer className="w-5 h-5" />
+      <div className="group relative px-5 pt-5 pb-5 flex flex-col gap-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>{title} · {savedName ? 'Choisie' : 'Automatique'}</div>
+            <div className="mt-1 text-[21px] font-bold tracking-[-0.01em] truncate">{selected || 'Aucune'}</div>
+            {selectedInfo?.port && <div className="text-[15px]" style={{ color: 'var(--st-text-2)' }}>{portLabel(selectedInfo.port)}</div>}
           </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-base font-semibold text-zinc-900">{title}</span>
-              <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${savedName ? 'bg-zinc-100 text-zinc-600' : 'bg-emerald-100 text-emerald-700'}`}>
-                {savedName ? 'Choisie' : 'Automatique'}
-              </span>
-            </div>
-            <div className="text-sm font-mono text-zinc-700 truncate mt-0.5">
-              {selected || '—'}
-              {selectedInfo?.port ? <span className="text-zinc-400"> · {portLabel(selectedInfo.port)}</span> : null}
-            </div>
-            <div className="flex items-center gap-2 mt-1.5">
-              <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${statusColor}`} />
-              <span className="text-xs text-zinc-500">{statusText}</span>
-            </div>
-          </div>
+          <StudioStatus tone={statusTone}>{statusText}</StudioStatus>
         </div>
-        <div className="grid grid-cols-3 gap-2 mt-4">
-          <button
-            type="button"
-            onClick={() => test('html')}
-            disabled={testing !== '' || !selected}
-            className="py-3 text-sm font-bold text-white bg-zinc-900 hover:bg-black rounded-xl disabled:opacity-40 cursor-pointer"
-          >
-            {testing === 'html' ? 'Impression…' : 'Imprimer un test'}
-          </button>
-          <button
-            type="button"
-            onClick={() => { setChoice(savedName); setManual(''); setOpen(true); refresh(true); }}
-            className="py-3 text-sm font-bold text-zinc-800 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer"
-          >
-            Changer
-          </button>
-          <button
-            type="button"
-            onClick={() => refresh(true)}
-            disabled={loading}
-            className="py-3 text-sm font-bold text-zinc-800 bg-zinc-100 hover:bg-zinc-200 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Actualiser
-          </button>
+        {problem && <StudioNote tone={statusTone === 'danger' ? 'danger' : 'warn'}>{problem}</StudioNote>}
+        <div className="grid grid-cols-3 gap-3">
+          <StudioButton variant="primary" disabled={testing !== '' || !selected} onClick={() => test('html')}>{testing === 'html' ? '…' : 'Test'}</StudioButton>
+          <StudioButton onClick={() => { setChoice(savedName); setManual(''); setOpen(true); refresh(true); }}>Changer</StudioButton>
+          <StudioButton disabled={loading} onClick={() => refresh(true)}>{loading ? '…' : 'Actualiser'}</StudioButton>
         </div>
+        <span className="pointer-events-none absolute left-5 right-0 bottom-0 h-px group-last:hidden" style={{ background: 'var(--st-line)' }} />
       </div>
 
-      {open && createPortal(
-        <div className="fixed inset-0 z-[100001] bg-black/50 flex items-center justify-center p-4" onClick={() => setOpen(false)}>
-          <div className="bg-white rounded-3xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-xl font-black text-zinc-900">{title}</h2>
-              <button type="button" onClick={() => setOpen(false)} className="p-2 rounded-full hover:bg-zinc-100 cursor-pointer" aria-label="Fermer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <StudioSheet
+        open={open}
+        wide
+        zIndex={100050}
+        title={title}
+        onClose={() => setOpen(false)}
+        footer={
+          <>
+            <StudioButton onClick={() => setOpen(false)}>Annuler</StudioButton>
+            <StudioButton variant="primary" onClick={save}>Enregistrer</StudioButton>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <StudioChoice
+            label="Automatique"
+            detail={[autoHint ? `${autoHint.charAt(0).toUpperCase()}${autoHint.slice(1)}` : '', recommended ? `Actuellement ${recommended}` : ''].filter(Boolean).join(' · ') || 'La caisse choisit seule'}
+            selected={choice === '' && !manual}
+            onClick={() => { setChoice(''); setManual(''); }}
+          />
+          {realPrinters.map((p) => (
+            <StudioChoice
+              key={p.name}
+              label={p.name}
+              badge={p.name === recommended ? 'Ticket' : undefined}
+              detail={[portLabel(p.port), p.driver, p.isDefault ? 'par défaut' : ''].filter(Boolean).join(' · ') || undefined}
+              selected={choice === p.name && !manual}
+              onClick={() => { setChoice(p.name); setManual(''); }}
+            />
+          ))}
+          {loading && realPrinters.length === 0 && <StudioNote>Recherche USB et réseau…</StudioNote>}
+          {info && !loading && realPrinters.length === 0 && (
+            <StudioNote tone="danger">Aucune imprimante. Branchez-la en USB ou sur le même réseau, allumez-la, puis Actualiser.</StudioNote>
+          )}
+        </div>
 
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => { setChoice(''); setManual(''); }}
-                className={`w-full text-left p-4 rounded-2xl border-2 cursor-pointer ${choice === '' && !manual ? 'border-zinc-900 bg-zinc-50' : 'border-zinc-200'}`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-zinc-900">Automatique (conseillé)</span>
-                  {choice === '' && !manual && <Check className="w-5 h-5" />}
-                </div>
-                <div className="text-xs text-zinc-500 mt-1">
-                  {autoHint ? `${autoHint.charAt(0).toUpperCase()}${autoHint.slice(1)}, sinon la caisse choisit seule l’imprimante ticket branchée` : 'La caisse choisit seule l’imprimante ticket branchée'}
-                  {recommended ? ` (actuellement : ${recommended})` : ''}.
-                </div>
-              </button>
-
-              {realPrinters.map((p) => (
-                <button
-                  key={p.name}
-                  type="button"
-                  onClick={() => { setChoice(p.name); setManual(''); }}
-                  className={`w-full text-left p-4 rounded-2xl border-2 cursor-pointer ${choice === p.name && !manual ? 'border-zinc-900 bg-zinc-50' : 'border-zinc-200'}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-zinc-900 truncate">{p.name}</span>
-                    <span className="flex items-center gap-2 flex-shrink-0">
-                      {p.name === recommended && <span className="text-[10px] font-bold uppercase bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">Ticket</span>}
-                      {choice === p.name && !manual && <Check className="w-5 h-5" />}
-                    </span>
-                  </div>
-                  <div className="text-xs text-zinc-500 mt-1 truncate">
-                    {[portLabel(p.port), p.driver, p.isDefault ? 'par défaut' : ''].filter(Boolean).join(' · ')}
-                  </div>
-                </button>
+        <details>
+          <summary className="cursor-pointer text-[15px] font-medium" style={{ color: 'var(--st-text-3)' }}>Avancé</summary>
+          <div className="mt-3 flex flex-col gap-3">
+            <StudioInput mono value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Nom exact ou adresse IP" className="text-[16px]" />
+            <StudioButton
+              disabled={testing !== '' || !(manual.trim() || choice || selected)}
+              onClick={() => test('raw', manual.trim() || choice || selected)}
+            >
+              {testing === 'raw' ? '…' : 'Test texte brut'}
+            </StudioButton>
+            <div className="font-mono text-[12px] break-all flex flex-col gap-1" style={{ color: 'var(--st-text-3)' }}>
+              <div>Application caisse {info?.appVersion || '?'}</div>
+              {(info?.printers || []).map((p) => (
+                <div key={p.name}>{p.name}{p.isDefault ? ' (défaut)' : ''} — {p.port || '?'} — {p.driver || '?'}{p.virtual ? ' — virtuelle' : ''}</div>
               ))}
-
-              {loading && realPrinters.length === 0 && (
-                <div className="p-4 rounded-2xl bg-zinc-50 text-zinc-600 text-sm flex items-center gap-2">
-                  <RefreshCw className="w-4 h-4 animate-spin" /> Recherche USB et réseau…
-                </div>
-              )}
-
-              {info && !loading && realPrinters.length === 0 && (
-                <div className="p-4 rounded-2xl bg-rose-50 text-rose-700 text-sm">
-                  Aucune imprimante trouvée. Branchez l’imprimante en USB (ou sur le même réseau que la tablette), allumez-la puis touchez « Actualiser ».
-                </div>
-              )}
+              {last?.at && <div>Dernière : {last.label} · {timeLabel(last.at)} · {last.ok ? 'OK' : `échec : ${last.error}`}</div>}
+              {(info?.errors || []).map((e, i) => <div key={i} style={{ color: 'var(--st-danger)' }}>{e}</div>)}
             </div>
-
-            <div className="grid grid-cols-2 gap-2 mt-5">
-              <button type="button" onClick={() => setOpen(false)} className="py-3.5 font-bold text-zinc-700 bg-zinc-100 rounded-xl cursor-pointer">Annuler</button>
-              <button type="button" onClick={save} className="py-3.5 font-bold text-white bg-zinc-900 rounded-xl cursor-pointer">Enregistrer</button>
-            </div>
-
-            <details className="mt-5 text-xs text-zinc-500">
-              <summary className="cursor-pointer font-semibold">Avancé (dépannage)</summary>
-              <div className="mt-3 space-y-3">
-                <input
-                  type="text"
-                  value={manual}
-                  onChange={(e) => setManual(e.target.value)}
-                  placeholder="Nom exact ou adresse IP (ex. 192.168.1.50) si absente de la liste"
-                  className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl font-mono text-sm text-zinc-800 outline-none focus:border-zinc-900"
-                />
-                <button
-                  type="button"
-                  onClick={() => test('raw', manual.trim() || choice || selected)}
-                  disabled={testing !== '' || !(manual.trim() || choice || selected)}
-                  className="w-full py-2.5 font-bold text-zinc-800 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer disabled:opacity-50"
-                >
-                  {testing === 'raw' ? 'Impression…' : 'Test texte brut (ESC/POS)'}
-                </button>
-                <div className="font-mono break-all space-y-1 bg-zinc-50 border border-zinc-200 rounded-xl p-2.5">
-                  <div>Application caisse {info?.appVersion || '?'}</div>
-                  {(info?.printers || []).map((p) => (
-                    <div key={p.name}>• {p.name}{p.isDefault ? ' (défaut)' : ''} — {p.port || '?'} — {p.driver || '?'}{p.virtual ? ' — virtuelle' : ''}</div>
-                  ))}
-                  {last?.at && <div>Dernière impression : {last.label} · {timeLabel(last.at)} · {last.ok ? 'OK' : `échec : ${last.error}`}</div>}
-                  {(info?.errors || []).map((e, i) => <div key={i} className="text-rose-600">⚠ {e}</div>)}
-                </div>
-              </div>
-            </details>
           </div>
-        </div>,
-        document.body
-      )}
+        </details>
+      </StudioSheet>
     </>
   );
 };

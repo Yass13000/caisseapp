@@ -1,6 +1,6 @@
 // Réglages de l'écran client (second écran) : activation et fond.
 import { useEffect, useState } from 'react';
-import { Check, ImagePlus, Monitor, MonitorOff, Trash2 } from 'lucide-react';
+import { StudioCard, StudioRow, StudioButton, StudioNote, StudioSectionTitle } from '@/components/ui/studio';
 import { toast } from 'sonner';
 import CustomerDisplayAds from '@/components/CustomerDisplayAds';
 import {
@@ -29,21 +29,23 @@ const readBrand = (): CustomerDisplayBrand | null => {
   }
 };
 
+const Check = () => (
+  <svg width="12" height="10" viewBox="0 0 12 10" fill="none" aria-hidden="true"><path d="M1 5l3.5 3.5L11 1.5" stroke="#0B0B0D" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+);
+
 const Tile = ({ selected, onClick, style, children, label }: any) => (
   <button
     type="button"
     onClick={onClick}
     aria-label={label}
     aria-pressed={selected}
-    className={`relative aspect-[16/10] rounded-2xl overflow-hidden border-2 transition-all active:scale-95 cursor-pointer flex items-center justify-center ${
-      selected ? 'border-primary ring-4 ring-primary/25' : 'border-gray-200 hover:border-gray-300'
-    }`}
-    style={style}
+    className="relative aspect-[16/10] rounded-[18px] overflow-hidden transition-transform duration-150 active:scale-[0.98] cursor-pointer flex items-center justify-center"
+    style={{ ...style, boxShadow: selected ? 'inset 0 0 0 2px var(--st-accent)' : 'inset 0 0 0 1px var(--st-line)' }}
   >
     {children}
     {selected && (
-      <span className="absolute top-2 right-2 w-7 h-7 rounded-full bg-primary text-white flex items-center justify-center shadow">
-        <Check size={16} strokeWidth={3} />
+      <span className="absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center" style={{ background: 'var(--st-accent)' }}>
+        <Check />
       </span>
     )}
   </button>
@@ -78,11 +80,10 @@ const CustomerDisplaySettings = () => {
   if (!api) {
     // Ancienne version de l'appli (ou navigateur) : les pubs se gèrent quand même, elles sont dans Supabase
     return (
-      <div className="space-y-6">
-        <div className="bg-white rounded-[2rem] border border-gray-200 p-10 flex items-center gap-5 text-gray-500 font-bold">
-          <MonitorOff size={36} className="text-gray-400 flex-shrink-0" />
-          Disponible avec la dernière version de l'application caisse.
-        </div>
+      <div className="flex flex-col gap-6">
+        <StudioCard>
+          <StudioRow label="Écran client" value="Version trop ancienne" tone="idle" />
+        </StudioCard>
         <CustomerDisplayAds />
       </div>
     );
@@ -121,39 +122,25 @@ const CustomerDisplaySettings = () => {
   const secondScreen = (status?.displays || 0) > 1;
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-8">
       {/* Activation */}
-      <div className="bg-white rounded-[2rem] border border-gray-200 p-6 flex items-center justify-between gap-6">
-        <div className="flex items-center gap-4">
-          <div className={`w-14 h-14 rounded-2xl flex items-center justify-center ${cfg.enabled ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-400'}`}>
-            {cfg.enabled ? <Monitor size={28} /> : <MonitorOff size={28} />}
-          </div>
-          <div>
-            <div className="text-xl font-black text-secondary uppercase tracking-wide">Écran client</div>
-            {status && (
-              <div className={`text-sm font-bold flex items-center gap-2 ${secondScreen ? 'text-primary' : 'text-gray-400'}`}>
-                <span className={`w-2.5 h-2.5 rounded-full ${secondScreen ? 'bg-primary' : 'bg-gray-300'}`} />
-                {secondScreen ? (status.open ? 'Affiché sur le 2e écran' : '2e écran détecté') : 'Aucun 2e écran'}
-              </div>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={cfg.enabled}
-          aria-label="Activer l'écran client"
-          onClick={() => { setSetting('customer_display_enabled', String(!cfg.enabled)); refresh(); }}
-          className={`relative w-24 h-14 rounded-full transition-colors cursor-pointer flex-shrink-0 ${cfg.enabled ? 'bg-primary' : 'bg-gray-300'}`}
-        >
-          <span className={`absolute top-1.5 w-11 h-11 rounded-full bg-white shadow-md transition-all ${cfg.enabled ? 'left-[46px]' : 'left-1.5'}`} />
-        </button>
-      </div>
+      <StudioCard>
+        <StudioRow
+          label="Écran client"
+          trailing={status ? (
+            <span className="text-[16px] whitespace-nowrap" style={{ color: 'var(--st-text-2)' }}>
+              {secondScreen ? (status.open ? 'Affiché' : 'Détecté') : 'Aucun 2e écran'}
+            </span>
+          ) : undefined}
+          toggle={{ checked: cfg.enabled, onChange: () => { setSetting('customer_display_enabled', String(!cfg.enabled)); refresh(); } }}
+        />
+      </StudioCard>
 
       {/* Fond */}
-      <div className={`bg-white rounded-[2rem] border border-gray-200 p-6 space-y-6 transition-opacity ${cfg.enabled ? '' : 'opacity-50 pointer-events-none'}`}>
-        {/* Aperçu */}
-        <div className="relative w-full aspect-video rounded-3xl overflow-hidden shadow-inner border border-gray-200" style={{ background: previewBg }}>
+      <div className={`flex flex-col gap-4 transition-opacity duration-150 ${cfg.enabled ? '' : 'opacity-40 pointer-events-none'}`}>
+        <StudioSectionTitle>Fond</StudioSectionTitle>
+        {/* Aperçu (couleurs du restaurant : c'est l'écran vu par le client) */}
+        <div className="relative w-full aspect-video rounded-[22px] overflow-hidden" style={{ background: previewBg }}>
           {cfg.mode === 'image' && image && (
             <div className="absolute inset-0" style={{ background: `linear-gradient(180deg, ${secondary}59 0%, ${secondary}33 45%, ${secondary}d9 100%)` }} />
           )}
@@ -189,46 +176,21 @@ const CustomerDisplaySettings = () => {
 
         {/* Image (fichier local : Windows seulement) */}
         {api.supportsImage !== false && (
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={image ? () => setMode('image') : pickImage}
-            className={`relative flex-1 h-24 rounded-2xl overflow-hidden border-2 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-3 font-black uppercase tracking-wider text-secondary ${
-              cfg.mode === 'image' && image ? 'border-primary ring-4 ring-primary/25' : 'border-dashed border-gray-300 hover:border-gray-400 bg-gray-50'
-            }`}
-            style={image ? { background: `center / cover no-repeat url("${image}")` } : undefined}
-            aria-label="Image de fond"
-          >
-            {!image && <><ImagePlus size={28} className="text-gray-400" /> Image</>}
-            {cfg.mode === 'image' && image && (
-              <span className="absolute top-2 right-2 w-7 h-7 rounded-full bg-primary text-white flex items-center justify-center shadow">
-                <Check size={16} strokeWidth={3} />
-              </span>
+          <div className="flex items-center gap-3">
+            {image ? (
+              <>
+                <div className="flex-1">
+                  <Tile label="Image de fond" selected={cfg.mode === 'image'} onClick={() => setMode('image')} style={{ background: `center / cover no-repeat url("${image}")`, aspectRatio: 'auto', height: 96, width: '100%' }} />
+                </div>
+                <StudioButton onClick={pickImage} disabled={busy}>Changer</StudioButton>
+                <StudioButton variant="danger" onClick={removeImage}>Retirer</StudioButton>
+              </>
+            ) : (
+              <StudioButton onClick={pickImage} disabled={busy}>{busy ? '…' : 'Ajouter une image'}</StudioButton>
             )}
-          </button>
-          {image && (
-            <>
-              <button
-                type="button"
-                onClick={pickImage}
-                disabled={busy}
-                aria-label="Changer l'image"
-                className="w-24 h-24 rounded-2xl bg-gray-100 text-secondary flex items-center justify-center active:scale-95 cursor-pointer disabled:opacity-50"
-              >
-                <ImagePlus size={28} />
-              </button>
-              <button
-                type="button"
-                onClick={removeImage}
-                aria-label="Supprimer l'image"
-                className="w-24 h-24 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center active:scale-95 cursor-pointer"
-              >
-                <Trash2 size={28} />
-              </button>
-            </>
-          )}
-        </div>
+          </div>
         )}
+        {!secondScreen && status && <StudioNote>Branchez un 2e écran pour l'afficher.</StudioNote>}
       </div>
 
       <CustomerDisplayAds />
