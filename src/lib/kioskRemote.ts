@@ -16,11 +16,13 @@ const TRUST_MS = 60000;
 // Un canal en cours de fermeture ne peut pas être rouvert : la page attend qu'il soit fermé
 let closing: Promise<unknown> = Promise.resolve();
 
-export interface PairedKiosk { id: string; name: string; pub: string; resto: string; seen: number; admin?: boolean }
+export interface PairedKiosk { id: string; name: string; pub: string; resto: string; seen: number; admin?: boolean; /** associée par code : la borne connaît déjà cette caisse */ code?: boolean }
 export interface KioskView {
   id: string;
   name: string;
   paired: boolean;
+  /** La borne accepte les ordres de CETTE caisse */
+  allowed: boolean;
   /** Autorisée par l'admin : se retire dans l'admin */
   admin: boolean;
   online: boolean;
@@ -37,9 +39,9 @@ export const pairedKiosks = (resto: string | null): PairedKiosk[] => {
   const local = readPaired().filter((k) => k.resto === resto);
   const admin = trustedDevices(resto, 'kiosk').map((d) => {
     const l = local.find((k) => k.id === d.id);
-    return { id: d.id, name: l?.name || d.name || 'Borne', pub: d.pub, resto: resto!, seen: l?.seen || 0, admin: true };
+    return { id: d.id, name: l?.name || d.name || 'Borne', pub: d.pub, resto: resto!, seen: l?.seen || 0, admin: true, code: l?.code };
   });
-  return [...admin, ...local.filter((k) => !k.admin && !admin.some((a) => a.id === k.id))];
+  return [...admin, ...local.filter((k) => (k.code || !k.admin) && !admin.some((a) => a.id === k.id))];
 };
 
 export const tillId = (): string => {
@@ -180,6 +182,10 @@ export const useKiosks = (resto: string | null) => {
     const l = liveRef.current[id];
     if (!resto || !key || !channelRef.current) return { status: 'failed', message: 'Pas de connexion' };
     if (!l?.trusted) return { status: 'failed', message: 'Borne hors ligne' };
+    const known = pairedKiosks(resto).find((k) => k.id === id);
+    if (known?.admin && !known.code && !trustedDevices(resto, 'pos').some((d) => d.id === tillId() && d.pub === pubString(key.pub))) {
+      return { status: 'refused', message: 'Caisse à autoriser' };
+    }
     const nonce = randomId();
     const msg = await sign(key, { v: KIOSK_LINK_VERSION, t: 'cmd', resto, kiosk: id, till: tillId(), session: l.state.session, nonce, cmd });
     return new Promise<KioskAck>((resolve) => {
@@ -209,7 +215,7 @@ export const useKiosks = (resto: string | null) => {
     if (!res.ok) return 'Code incorrect';
     const expected = await pairProof(code, challenge, ['kiosk', resto, id, till, res.pub]);
     if (!sameText(expected, res.proof)) return 'Réponse non reconnue';
-    savePaired([...pairedKiosks(resto).filter((k) => k.id !== id), { id, name: l.state.name, pub: res.pub, resto, seen: Date.now() }]);
+    savePaired([...pairedKiosks(resto).filter((k) => k.id !== id), { id, name: l.state.name, pub: res.pub, resto, seen: Date.now(), code: true }]);
     ask();
     return null;
   }, [resto, post, savePaired, ask]);
@@ -219,17 +225,21 @@ export const useKiosks = (resto: string | null) => {
     setLive((l) => { const { [id]: _gone, ...rest } = l; return rest; });
   }, [resto, savePaired]);
 
+  // L'admin a-t-il autorisé CETTE caisse (même identifiant, même clé) ?
+  const myPub = keyRef.current ? pubString(keyRef.current.pub) : null;
+  const tillAllowed = trustedDevices(resto, 'pos').some((d) => d.id === tillId() && (!myPub || d.pub === myPub));
+
   const fresh = (at?: number) => !!at && now - at < OFFLINE_MS;
   const kiosks: KioskView[] = [
     ...paired.map((k) => {
       const l = live[k.id];
       const online = !!l?.trusted && fresh(l.at);
-      return { id: k.id, name: l?.state.name || k.name, paired: true, admin: !!k.admin, online, seen: l?.at || k.seen, state: online ? l.state : null };
+      return { id: k.id, name: l?.state.name || k.name, paired: true, allowed: tillAllowed || !k.admin || !!k.code, admin: !!k.admin, online, seen: l?.at || k.seen, state: online ? l.state : null };
     }),
     ...Object.values(live)
       .filter((l) => fresh(l.at) && !paired.some((k) => k.id === l.state.id))
-      .map((l) => ({ id: l.state.id, name: l.state.name, paired: false, admin: false, online: true, seen: l.at, state: l.state })),
+      .map((l) => ({ id: l.state.id, name: l.state.name, paired: false, allowed: false, admin: false, online: true, seen: l.at, state: l.state })),
   ].sort((a, b) => a.name.localeCompare(b.name));
 
-  return { kiosks, connected, send, pair, forget, supported: linkSupported(), refresh: ask };
+  return { kiosks, tillAllowed, connected, send, pair, forget, supported: linkSupported(), refresh: ask };
 };

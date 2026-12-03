@@ -22,6 +22,7 @@ const ago = (t: number) => {
 const status = (k: KioskView): { text: string; tone: StudioTone } => {
   if (!k.paired) return { text: k.state?.pairing ? 'Code affiché' : 'À associer', tone: 'warn' };
   if (!k.online || !k.state) return { text: k.seen ? `Hors ligne · ${ago(k.seen)}` : 'Hors ligne', tone: 'danger' };
+  if (!k.allowed) return { text: 'Caisse à autoriser', tone: 'warn' };
   if (k.state.waiting) return { text: `${LABEL[k.state.waiting] || 'Ordre'} en attente`, tone: 'warn' };
   if (k.state.update === 'running') return { text: 'Mise à jour…', tone: 'warn' };
   if (k.state.paused) return { text: 'Borne-out', tone: 'warn' };
@@ -30,7 +31,7 @@ const status = (k: KioskView): { text: string; tone: StudioTone } => {
 };
 
 const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId }) => {
-  const { kiosks, connected, send, pair, forget, supported } = useKiosks(restaurantId);
+  const { kiosks, tillAllowed, connected, send, pair, forget, supported } = useKiosks(restaurantId);
   const [openId, setOpenId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const busyRef = useRef(false);
@@ -43,7 +44,7 @@ const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId 
 
   const k = kiosks.find((x) => x.id === openId) || null;
   const toPair = kiosks.find((x) => x.id === pairId) || null;
-  const ready = kiosks.filter((x) => x.paired && x.online && x.state);
+  const ready = kiosks.filter((x) => x.paired && x.allowed && x.online && x.state);
   const allPaused = ready.length > 0 && ready.every((x) => x.state!.paused);
 
   const run = async (targets: KioskView[], cmd: KioskCommand) => {
@@ -109,7 +110,7 @@ const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId 
                 label={x.name}
                 value={st.text}
                 tone={st.tone}
-                onClick={() => { if (x.paired) { setOpenId(x.id); setDiag(null); } else { setPairId(x.id); setCode(''); setPairError(''); } }}
+                onClick={() => { if (x.paired && x.online && !x.allowed) setQrOpen(true); else if (x.paired) { setOpenId(x.id); setDiag(null); } else { setPairId(x.id); setCode(''); setPairError(''); } }}
               />
             );
           })}
@@ -119,16 +120,16 @@ const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId 
       )}
 
       <StudioCard>
-        <StudioRow label="Autoriser cette caisse" value="QR" onClick={() => setQrOpen(true)} />
+        <StudioRow label="Cette caisse" value={tillAllowed ? 'Autorisée' : 'À autoriser'} tone={tillAllowed ? 'ok' : 'warn'} onClick={() => setQrOpen(true)} />
       </StudioCard>
 
-      <StudioSheet open={qrOpen} zIndex={SHEET_Z} title="Autoriser cette caisse" subtitle="À scanner dans l'admin" onClose={() => setQrOpen(false)}>
+      <StudioSheet open={qrOpen} zIndex={SHEET_Z} title={tillAllowed ? 'Caisse autorisée' : 'Autoriser cette caisse'} subtitle="À scanner dans l'admin" onClose={() => setQrOpen(false)}>
         <DeviceQr base="https://borne1313.vercel.app" type="pos" id={tillId()} name={tillName()} resto={restaurantId} className="w-full max-w-[320px] aspect-square mx-auto rounded-[22px] bg-white" />
       </StudioSheet>
 
       {/* Une borne */}
       <StudioSheet open={!!k && !confirm} zIndex={SHEET_Z} wide title={k?.name} subtitle={k ? status(k).text : ''} onClose={() => { setOpenId(null); setDiag(null); }}>
-        {k?.state && (
+        {k?.state && k.allowed && (
           <>
             <StudioCard>
               <StudioRow
@@ -153,7 +154,7 @@ const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId 
             </StudioCard>
           </div>
         )}
-        {k?.state && (
+        {k?.state && k.allowed && (
           <StudioCard>
             <StudioRow
               label={LABEL.update}
