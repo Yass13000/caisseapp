@@ -11,6 +11,8 @@ import SumUpSoloSettings from '@/components/SumUpSoloSettings';
 import TicketPrinterCard, { hasAutoPrinter, PrinterCardsBoundary } from '@/components/TicketPrinterCard';
 import StaffSettings from '@/components/StaffSettings';
 import OrderArrivalSettings from '@/components/OrderArrivalSettings';
+import KioskManager from '@/components/KioskManager';
+import { pairedKiosks } from '@/lib/kioskRemote';
 import { can, isPinKnownLocally, readStaffCache } from '@/lib/staff';
 import { getActiveRestaurantId } from '@/lib/supabaseClient';
 import { isBorneKitchenPrintEnabled, setBorneKitchenPrintEnabled } from '@/lib/borneKitchenPrint';
@@ -344,6 +346,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
     { id: 'tickets', title: 'Ticket client', status: 'Mise en page auto', tone: 'idle' },
     { id: 'cuisine', title: 'Cuisine', status: 'Mise en page auto', tone: 'idle' },
     { id: 'commandes', title: 'Commandes', status: labelOf(ORDER_TYPES, defaultOrderType), tone: 'idle' },
+    { id: 'bornes', title: 'Bornes', status: (() => { const n = pairedKiosks(getActiveRestaurantId()).length; return n ? `${n} associée${n > 1 ? 's' : ''}` : 'Gestion à distance'; })(), tone: 'idle' },
     { id: 'ecran', title: 'Écran client', status: displayOn ? 'Activé' : 'Désactivé', tone: displayOn ? 'ok' : 'idle' },
     { id: 'paiement', title: 'Paiement', status: soloReader ? (soloReader.name || 'Prêt') : 'Sans terminal', tone: soloReader ? 'ok' : 'idle' },
     ...(can('profils') ? [{ id: 'utilisateurs', title: 'Utilisateurs', status: 'Profils et droits', tone: 'idle' as StudioTone }] : []),
@@ -556,6 +559,8 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                   </div>
                 </>
               )}
+
+              {section === 'bornes' && <KioskManager restaurantId={getActiveRestaurantId()} />}
 
               {section === 'ecran' && <CustomerDisplaySettings />}
 

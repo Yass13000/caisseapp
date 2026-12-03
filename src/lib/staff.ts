@@ -339,7 +339,7 @@ export const staffSessionFields = (kind: 'opened' | 'closed'): Record<string, st
 };
 
 export type AuditAction =
-  | 'annulation' | 'correction' | 'remise' | 'offert' | 'tiroir' | 'ouverture_caisse' | 'z' | 'autorisation';
+  | 'annulation' | 'correction' | 'remise' | 'offert' | 'tiroir' | 'ouverture_caisse' | 'z' | 'autorisation' | 'borne';
 
 export const AUDIT_LABELS: Record<string, string> = {
   annulation: 'Commande annulée',
@@ -350,6 +350,7 @@ export const AUDIT_LABELS: Record<string, string> = {
   ouverture_caisse: 'Ouverture de caisse',
   z: 'Ticket Z',
   autorisation: 'Autorisation d\'un responsable',
+  borne: 'Borne',
 };
 
 /** Ajoute une ligne au journal. Ne bloque jamais (erreurs ignorées : hors ligne, script absent…). */

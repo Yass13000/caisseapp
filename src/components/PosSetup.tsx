@@ -2,6 +2,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase } from '@/lib/supabaseClient';
+import DeviceQr from '@/components/DeviceQr';
+import { tillName } from '@/lib/kioskRemote';
 import { toast } from 'sonner';
 import { RefreshCw, Check, Store, ShieldCheck, Unlink } from 'lucide-react';
 
@@ -201,10 +203,6 @@ export const PosSetup: React.FC<PosSetupProps> = ({ children, forceShow = false 
     }
   };
 
-  // URL cible générée pour le QR code
-  const mobilePairUrl = `https://borne1313.vercel.app/#/pair?code=${pairingCode}&type=pos`;
-  const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(mobilePairUrl)}&margin=12`;
-
   if (isChecking) {
     return <div className="h-screen w-screen bg-[#0B0F19]" />;
   }
@@ -258,10 +256,14 @@ export const PosSetup: React.FC<PosSetupProps> = ({ children, forceShow = false 
             >
               {/* QR Code */}
               <div className="p-4 bg-white rounded-2xl shadow-xl shrink-0">
-                <img 
-                  src={qrImageUrl} 
-                  alt="QR Code Caisse" 
-                  className="w-52 h-52 object-contain block" 
+                <DeviceQr
+                  base="https://borne1313.vercel.app"
+                  type="pos"
+                  id={deviceId}
+                  name={tillName()}
+                  code={pairingCode}
+                  alt="QR Code Caisse"
+                  className="w-72 h-72 object-contain block"
                 />
               </div>
 
