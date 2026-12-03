@@ -177,6 +177,18 @@ export const useKiosks = (resto: string | null) => {
     if (dirty) savePaired(next);
   }, [live, paired, savePaired]);
 
+  /** La borne est-elle revenue avec une nouvelle session ? (redémarrage ou rechargement réel) */
+  const waitRestart = useCallback(async (id: string, oldSession: string, ms = 90000): Promise<boolean> => {
+    const end = Date.now() + ms;
+    while (Date.now() < end && channelRef.current) {
+      await new Promise((r) => setTimeout(r, 2500));
+      ask();
+      const l = liveRef.current[id];
+      if (l?.trusted && l.state.session !== oldSession) return true;
+    }
+    return false;
+  }, [ask]);
+
   const send = useCallback(async (id: string, cmd: KioskCommand): Promise<KioskAck> => {
     const key = keyRef.current;
     const l = liveRef.current[id];
@@ -241,5 +253,5 @@ export const useKiosks = (resto: string | null) => {
       .map((l) => ({ id: l.state.id, name: l.state.name, paired: false, allowed: false, admin: false, online: true, seen: l.at, state: l.state })),
   ].sort((a, b) => a.name.localeCompare(b.name));
 
-  return { kiosks, tillAllowed, connected, send, pair, forget, supported: linkSupported(), refresh: ask };
+  return { kiosks, tillAllowed, connected, send, waitRestart, pair, forget, supported: linkSupported(), refresh: ask };
 };

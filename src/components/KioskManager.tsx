@@ -31,7 +31,7 @@ const status = (k: KioskView): { text: string; tone: StudioTone } => {
 };
 
 const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId }) => {
-  const { kiosks, tillAllowed, connected, send, pair, forget, supported } = useKiosks(restaurantId);
+  const { kiosks, tillAllowed, connected, send, waitRestart, pair, forget, supported } = useKiosks(restaurantId);
   const [openId, setOpenId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const busyRef = useRef(false);
@@ -56,6 +56,14 @@ const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId 
       results.forEach(({ t, ack }) => {
         if (cmd !== 'diagnose' && cmd !== 'identify') logAction('borne', { details: { borne: t.name, action: LABEL[cmd], resultat: ack.status } });
         if (ack.diag) setDiag({ id: t.id, lines: ack.diag });
+        if (ack.status === 'done' && cmd === 'restart' && t.state) {
+          toast(`${t.name} · Redémarrage…`);
+          void waitRestart(t.id, t.state.session).then((ok) => {
+            if (ok) toast.success(`${t.name} · Redémarrée`);
+            else toast.error(`${t.name} · N'a pas redémarré`, { duration: 10000 });
+          });
+          return;
+        }
         const text = `${t.name} · ${ack.message || LABEL[cmd]}`;
         if (ack.status === 'done') { if (cmd !== 'diagnose') toast.success(text); }
         else if (ack.status === 'waiting') toast(text);
@@ -164,8 +172,9 @@ const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId 
             />
             {row('reload')}
             {row('refresh-app')}
-            {k.state.platform !== 'web' && row('restart')}
-            {k.state.platform === 'windows' && row('shutdown', true)}
+            {k.state.platform !== 'web' && k.state.can?.restart !== false && row('restart')}
+            {k.state.platform === 'windows' && k.state.can?.shutdown !== false && row('shutdown', true)}
+            {k.state.platform === 'windows' && k.state.can?.restart === false && <StudioRow label="Redémarrer, éteindre" value="Exe à mettre à jour" tone="warn" />}
           </StudioCard>
         )}
         {k && !k.admin && (

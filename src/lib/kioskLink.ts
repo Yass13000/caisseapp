@@ -27,6 +27,8 @@ export interface KioskState {
   activity: 'libre' | 'client' | 'paiement' | 'reglages';
   pendingOrders: number;
   waiting: KioskCommand | null;
+  /** Ce que l'application installée sait vraiment faire (ancien exe : ni relance, ni extinction) */
+  can?: { restart: boolean; shutdown: boolean };
   /** Version affichée par rapport au site */
   update?: 'ok' | 'available' | 'running' | 'unknown';
   /** Non nul : la borne affiche un code d'association */
