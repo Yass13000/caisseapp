@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
+import { scheduledMs } from '@/lib/orderGuards';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 
 interface DriverProfile {
@@ -65,8 +66,12 @@ type PayKind = 'cash' | 'card' | 'split' | 'unpaid';
 const DELIVERY_ORDER_TYPE_ID = ORDER_TYPE_ID.LIVRAISON;
 // Commandes à assigner : on n'affiche que les 4 dernières heures
 const DISPATCH_WINDOW_MS = 4 * 60 * 60 * 1000;
-// Chargement : 16 h pour ne jamais perdre une course d'un service long (soir + après minuit) au moment de la clôture
-const LOOKBACK_MS = 16 * 60 * 60 * 1000;
+// Chargement : 36 h (comme l'application livreur) : précommandes du matin pour le soir, et courses
+// livrées la veille pas encore soldées, toujours là au moment de la clôture
+const LOOKBACK_MS = 36 * 60 * 60 * 1000;
+// Précommande : proposée à l'assignation 90 min avant l'heure prévue
+const SCHEDULED_LEAD_MS = 90 * 60 * 1000;
+const GPS_FRESH_MS = 5 * 60 * 1000;
 
 // ── OUTILS ──────────────────────────────────────────────────────────────────
 
@@ -90,9 +95,20 @@ const formatGpsAge = (updatedAt?: string | null, nowMs?: number) => {
   return `${Math.floor(mins / 60)} h`;
 };
 
-const getTargetMs = (o: DeliveryOrder, defaultPrepTime: number) => o.scheduled_time
-  ? new Date(o.scheduled_time).getTime()
-  : new Date(o.created_at).getTime() + (Number(o.global_prep_time ?? defaultPrepTime ?? 40) + Number(o.additional_prep_time ?? 0)) * 60000;
+/** Position reçue il y a moins de 5 minutes */
+const gpsFresh = (d: { latitude?: any; longitude?: any; location_updated_at?: string | null } | null | undefined, nowMs: number) =>
+  !!d && d.latitude != null && d.longitude != null && !!d.location_updated_at
+  && nowMs - new Date(d.location_updated_at).getTime() < GPS_FRESH_MS;
+
+/** À montrer dans « à assigner » : commandée depuis moins de 4 h, ou prévue entre il y a 4 h et dans 90 min */
+const inDispatchWindow = (o: DeliveryOrder, nowMs: number) => {
+  if (new Date(o.created_at).getTime() >= nowMs - DISPATCH_WINDOW_MS) return true;
+  const planned = scheduledMs(o.scheduled_time);
+  return planned !== null && planned >= nowMs - DISPATCH_WINDOW_MS && planned <= nowMs + SCHEDULED_LEAD_MS;
+};
+
+const getTargetMs = (o: DeliveryOrder, defaultPrepTime: number) => scheduledMs(o.scheduled_time)
+  ?? new Date(o.created_at).getTime() + (Number(o.global_prep_time ?? defaultPrepTime ?? 40) + Number(o.additional_prep_time ?? 0)) * 60000;
 
 // Livraison : uniquement delivery_status (le statut de la commande ne sert pas ici)
 // Annulée côté livraison, ou commande annulée en caisse (statut « Annulée »)
@@ -459,10 +475,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
   // À assigner : fenêtre de 4 h, triées par urgence (incidents d'abord)
   const unassignedOrders = useMemo(() => {
-    const minTs = now - DISPATCH_WINDOW_MS;
     return orders
       .filter(o =>
-        new Date(o.created_at).getTime() >= minTs &&
+        inDispatchWindow(o, now) &&
         (!o.driver_id || o.delivery_status === 'pending' || o.delivery_status === 'failed') &&
         !isDelivered(o) &&
         !isCancelled(o) &&
@@ -509,7 +524,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const onlineDrivers = useMemo(() => drivers.filter(d => d.is_driver_online), [drivers]);
   const freeDriversCount = useMemo(() => onlineDrivers.filter(d => !driverLoad[d.id]).length, [onlineDrivers, driverLoad]);
   const lateCount = useMemo(() => [...orders.filter(o => !o.driver_id || o.delivery_status === 'pending'), ...enRouteAll]
-    .filter(o => new Date(o.created_at).getTime() >= now - DISPATCH_WINDOW_MS && !isCancelled(o) && isLate(o)).length, [orders, enRouteAll, now, isLate]);
+    .filter(o => inDispatchWindow(o, now) && !isCancelled(o) && isLate(o)).length, [orders, enRouteAll, now, isLate]);
 
   // Tournée d'un livreur pour la carte
   const getDriverOverview = useCallback((driverId: string) => {
@@ -591,14 +606,21 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   };
 
   // Mise à jour optimiste + retour arrière si la base refuse
-  const updateOrdersSafely = async (ids: (string | number)[], patch: Partial<DeliveryOrder>, okMsg: string) => {
+  // guard : conditions sur l'état en base ; si la course a changé entre-temps (livreur), rien n'est écrasé
+  const updateOrdersSafely = async (ids: (string | number)[], patch: Partial<DeliveryOrder>, okMsg: string, guard?: (q: any) => any) => {
     const set = new Set(ids.map(String));
     const backup = orders.filter(o => set.has(String(o.id)));
     patchOrders(ids, patch);
-    const { error } = await supabase.from('orders').update(patch).in('id', ids);
+    const base = supabase.from('orders').update(patch).in('id', ids);
+    const { data: done, error } = await (guard ? guard(base) : base).select('id, driver_id, delivery_status');
     if (error) {
       setOrders(prev => prev.map(o => backup.find(b => String(b.id) === String(o.id)) || o));
       toast.error('Échec, réessayez');
+      return false;
+    }
+    if (guard && (done || []).length < ids.length) {
+      toast.error('Course modifiée entre-temps');
+      loadInitialData();
       return false;
     }
     toast.success(okMsg);
@@ -660,10 +682,14 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   };
 
   const handleUnassign = (o: DeliveryOrder) =>
-    updateOrdersSafely([o.id], { driver_id: null, delivery_status: 'pending', picked_up_at: null }, `#${orderNum(o)} remise en attente`);
+    updateOrdersSafely([o.id], { driver_id: null, delivery_status: 'pending', picked_up_at: null }, `#${orderNum(o)} remise en attente`,
+      // Seulement si elle est toujours en cours chez ce livreur (pas livrée à l'instant)
+      q => q.eq('driver_id', o.driver_id).in('delivery_status', ['assigned', 'in_transit']));
 
   const handleMarkDelivered = (o: DeliveryOrder) =>
-    updateOrdersSafely([o.id], { delivery_status: 'delivered', delivered_at: new Date().toISOString() }, `#${orderNum(o)} livrée`);
+    updateOrdersSafely([o.id], { delivery_status: 'delivered', delivered_at: new Date().toISOString() }, `#${orderNum(o)} livrée`,
+      // Seulement si elle est toujours en cours chez ce livreur (pas déjà livrée, signalée ou retirée)
+      q => q.eq('driver_id', o.driver_id).in('delivery_status', ['assigned', 'in_transit']));
 
   const toggleBatch = (id: string | number) =>
     setSelectedOrderIdsForBatch(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -742,22 +768,18 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             payment_method: isCash ? 'Espèces' : 'Carte bancaire',
             cash_amount: isCash ? orderTotal(o) : 0,
             session_id: sessionId
-          }).eq('id', o.id);
+          }).eq('id', o.id).not('is_paid', 'is', true); // déjà encaissée ailleurs : son paiement est gardé
           if (error) throw error;
         }
       }
 
-      // 2. Courses soldées
-      const deliveredIds = fin.delivered.map(o => o.id);
-      if (deliveredIds.length > 0) {
-        const { error } = await supabase.from('orders').update({ is_settled: true, settled_at: nowIso }).in('id', deliveredIds);
-        if (error) throw error;
-      }
-
-      // 3. Fin de service
+      // Les totaux du service d'abord, les courses soldées en dernier : si une étape échoue,
+      // recommencer la clôture reprend avec les mêmes chiffres (rien n'est remis à zéro)
+      // 2. Fin de service
       const { error: shiftErr } = await supabase
         .from('driver_shifts')
         .update({ is_active: false, ended_at: nowIso, total_deliveries: fin.count, total_cash_collected: fin.cash })
+        .eq('restaurant_id', activeRestoId)
         .eq('driver_id', driver.id)
         .eq('is_active', true);
       if (shiftErr) throw shiftErr;
@@ -767,6 +789,13 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         .update({ is_driver_online: false, cash_float: 0 })
         .eq('id', driver.id);
       if (profileErr) throw profileErr;
+
+      // 3. Courses soldées
+      const deliveredIds = fin.delivered.map(o => o.id);
+      if (deliveredIds.length > 0) {
+        const { error } = await supabase.from('orders').update({ is_settled: true, settled_at: nowIso }).in('id', deliveredIds);
+        if (error) throw error;
+      }
 
       setOrders(prev => prev.map(o => deliveredIds.includes(o.id) ? { ...o, is_settled: true, settled_at: nowIso } : o));
       setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, is_driver_online: false, cash_float: 0 } : d));
@@ -1043,7 +1072,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                 {tours.length === 0 ? (
                   <Empty icon={Bike} label="Aucune course en route" />
                 ) : tours.map(({ driverId, driver, orders: list }) => {
-                  const hasGps = driver?.latitude && driver?.longitude;
+                  const hasGps = gpsFresh(driver, now);
                   return (
                     <div key={driverId} className="border-2 border-slate-700 bg-slate-800/50">
                       <div className="flex items-center justify-between gap-2 px-2 h-10 bg-slate-800 border-b border-slate-700">
@@ -1127,7 +1156,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     <button key={d.id} onClick={() => setActiveDriverIdForMap(d.id)} className={`w-full text-left p-2 border-2 transition-all ${isSel ? 'bg-blue-600/20 border-blue-400' : 'bg-slate-800/70 border-slate-700 hover:border-slate-500'}`}>
                       <div className="flex justify-between items-center gap-2">
                         <span className="flex items-center gap-2 min-w-0">
-                          <span className={`w-2.5 h-2.5 shrink-0 ${hasGps ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
+                          <span className={`w-2.5 h-2.5 shrink-0 ${gpsFresh(d, now) ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
                           <span className="font-black text-sm text-white truncate">{d.customer_name || d.email}</span>
                         </span>
                         <span className={`px-1.5 py-0.5 text-[10px] font-black uppercase leading-none shrink-0 ${state.cls}`}>{state.label}</span>

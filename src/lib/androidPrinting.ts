@@ -465,12 +465,16 @@ const printTest = async (printerName = '', mode: 'html' | 'raw' = 'raw', role = 
 // ─────────────────────────── Commandes hors connexion ───────────────────────────
 
 const readOffline = (): any[] => {
+  const raw = localStorage.getItem(OFFLINE_KEY);
+  if (!raw) return [];
   try {
-    const v = JSON.parse(localStorage.getItem(OFFLINE_KEY) || '[]');
-    return Array.isArray(v) ? v : [];
-  } catch {
-    return [];
-  }
+    const v = JSON.parse(raw);
+    if (Array.isArray(v)) return v;
+  } catch { /* illisible : mis de côté ci-dessous */ }
+  // Jamais effacé : gardé à part avant de repartir d'une liste vide (erreur ici = rien n'est écrasé)
+  localStorage.setItem(`${OFFLINE_KEY}_abime_${Date.now()}`, raw);
+  localStorage.removeItem(OFFLINE_KEY);
+  return [];
 };
 const writeOffline = (list: any[]) => localStorage.setItem(OFFLINE_KEY, JSON.stringify(list));
 

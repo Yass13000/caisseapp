@@ -49,7 +49,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
         return;
       }
 
-      const [{ data: productsData, error: productsError }, { data: optionsData, error: optionsError }, { data: groupsData }, { data: subGroupsData }] = await Promise.all([
+      const [{ data: productsData, error: productsError }, { data: optionsData, error: optionsError }, { data: groupsData }] = await Promise.all([
         supabase
           .from('product')
           .select('id, name, description, category, is_available, image')
@@ -63,12 +63,33 @@ const StockModal = ({ onClose }: StockModalProps) => {
         supabase
           .from('option_groups')
           .select(`name, option_group_links (option_id)`)
-          .eq('restaurant_id', activeRestoId),
-        
-        supabase
-          .from('sub_option_groups')
-          .select(`name, sub_option_choices (id, name, is_available)`)
+          .eq('restaurant_id', activeRestoId)
       ]);
+
+      // Sous-options de CE restaurant seulement (reliées à ses produits, à ses options, ou importées chez lui)
+      const SUB = 'id, name, sub_option_choices (id, name, is_available)';
+      const byIds = async (column: string, ids: any[]) => {
+        const out: any[] = [];
+        for (let i = 0; i < ids.length; i += 150) {
+          const { data } = await supabase.from('sub_option_groups').select(SUB).in(column, ids.slice(i, i + 150));
+          out.push(...(data || []));
+        }
+        return out;
+      };
+      const productIds = (productsData || []).map((p: any) => p.id);
+      const optionIds = (optionsData || []).map((o: any) => o.id);
+      const [byProduct, byOption, imported] = await Promise.all([
+        byIds('product_id', productIds),
+        byIds('option_id', [...optionIds, ...productIds]),
+        supabase.from('sub_option_groups').select(SUB).eq('restaurant_id', activeRestoId).not('import_product_id', 'is', null).then((r: any) => r.data || []),
+      ]);
+      const seenGroups = new Set<string>();
+      const subGroupsData = [...byProduct, ...byOption, ...imported].filter((g: any) => {
+        const k = String(g.id);
+        if (seenGroups.has(k)) return false;
+        seenGroups.add(k);
+        return true;
+      });
 
       if (productsError) throw productsError;
       if (optionsError) throw optionsError;

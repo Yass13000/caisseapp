@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { createOfflineStore } from './offlineStore.js';
 import { app, BrowserWindow, ipcMain, dialog, screen, nativeImage, protocol, session, net } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -317,22 +318,11 @@ function writeSetting(key, value) {
 // --- ENGINE HORS-LIGNE : COMMANDES LOCALES ---
 // ============================================================================
 
-function readOfflineOrdersFile() {
-  try {
-    if (fs.existsSync(offlineOrdersPath)) {
-      return JSON.parse(fs.readFileSync(offlineOrdersPath, 'utf8'));
-    }
-  } catch (e) {
-    console.error("Erreur lecture fichier commandes hors-ligne:", e);
-  }
-  return [];
-}
+const offlineStore = createOfflineStore(offlineOrdersPath);
 
 ipcMain.handle('save-offline-order', async (event, order) => {
   try {
-    const orders = readOfflineOrdersFile();
-    orders.push(order);
-    fs.writeFileSync(offlineOrdersPath, JSON.stringify(orders, null, 2), 'utf8');
+    offlineStore.add(order);
     return { success: true };
   } catch (e) {
     console.error("Erreur sauvegarde commande offline:", e);
@@ -340,15 +330,11 @@ ipcMain.handle('save-offline-order', async (event, order) => {
   }
 });
 
-ipcMain.handle('get-offline-orders', async () => {
-  return readOfflineOrdersFile();
-});
+ipcMain.handle('get-offline-orders', async () => offlineStore.all());
 
 ipcMain.handle('remove-offline-order', async (event, offlineId) => {
   try {
-    const orders = readOfflineOrdersFile();
-    const filteredOrders = orders.filter(o => o.offline_id !== offlineId);
-    fs.writeFileSync(offlineOrdersPath, JSON.stringify(filteredOrders, null, 2), 'utf8');
+    offlineStore.remove(offlineId);
     return { success: true };
   } catch (e) {
     console.error("Erreur suppression commande offline:", e);

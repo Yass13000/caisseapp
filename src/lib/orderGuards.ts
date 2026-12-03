@@ -1,0 +1,75 @@
+// Règles communes : ne jamais écraser une commande payée ou annulée entre-temps.
+
+export interface OrderState {
+  is_paid?: boolean | null;
+  payment_status?: string | null;
+  status?: string | null;
+  payment_method?: string | null;
+  total_price?: number | string | null;
+  cash_amount?: number | string | null;
+  session_id?: string | number | null;
+  sumup_transaction_id?: string | null;
+}
+/** Colonnes à lire pour ces contrôles */
+export const ORDER_STATE_COLUMNS = 'id, order_number, is_paid, payment_status, status, payment_method, total_price, cash_amount, session_id, sumup_transaction_id';
+
+export const isPaidState = (o: OrderState) => o.is_paid === true || o.payment_status === 'paid';
+export const isCancelledState = (o: OrderState) => o.status === 'Annulée';
+
+const cents = (v: unknown) => Math.round((Number(v) || 0) * 100);
+
+/** La commande payée en base l'est-elle par CE paiement (réponse perdue en route) ? */
+export const isSamePayment = (current: OrderState, mine: OrderState): boolean => {
+  if (!isPaidState(current)) return false;
+  // Deux paiements au TPE : seul le code fait foi
+  if (mine.sumup_transaction_id || current.sumup_transaction_id) return current.sumup_transaction_id === mine.sumup_transaction_id;
+  return cents(current.total_price) === cents(mine.total_price)
+    && String(current.payment_method || '') === String(mine.payment_method || '')
+    && cents(current.cash_amount) === cents(mine.cash_amount)
+    && String(current.session_id ?? '') === String(mine.session_id ?? '');
+};
+
+export type SyncDecision =
+  | { action: 'update' }
+  | { action: 'done' }                       // déjà enregistrée par ce même ticket
+  | { action: 'conflict'; reason: string };  // ne rien écraser, prévenir la caisse
+
+/** Ticket hors ligne d'une commande rouverte : que faire au retour d'Internet ? */
+export const decideOfflineUpdate = (current: OrderState | null, ticket: OrderState): SyncDecision => {
+  if (!current) return { action: 'conflict', reason: 'commande introuvable' };
+  const ticketPaid = ticket.is_paid === true;
+  if (ticketPaid && isSamePayment(current, ticket)) return { action: 'done' };
+  if (isCancelledState(current)) return { action: 'conflict', reason: 'annulée entre-temps' };
+  if (isPaidState(current)) return { action: 'conflict', reason: ticketPaid ? 'déjà encaissée sur un autre poste' : 'encaissée entre-temps' };
+  return { action: 'update' };
+};
+
+// ── Tickets écartés par la synchro : gardés sur la caisse, jamais perdus ──
+const CONFLICTS = 'pos_sync_conflicts';
+export const keepSyncConflict = (ticket: any, reason: string): boolean => {
+  try {
+    const list = JSON.parse(localStorage.getItem(CONFLICTS) || '[]');
+    list.push({ at: new Date().toISOString(), reason, ticket });
+    localStorage.setItem(CONFLICTS, JSON.stringify(list));
+    return true;
+  } catch { return false; }
+};
+
+/**
+ * Début de la liste « à encaisser » d'aujourd'hui : minuit, ou l'ouverture de la caisse si elle
+ * date de la veille (service qui passe minuit), sans jamais remonter à plus de 24 h.
+ */
+export const pendingSince = (sessionOpenedAt?: string | null, now: Date = new Date()): string => {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+  const opened = sessionOpenedAt ? new Date(sessionOpenedAt).getTime() : NaN;
+  const start = Number.isFinite(opened) ? Math.min(midnight, opened) : midnight;
+  return new Date(Math.max(start, now.getTime() - 24 * 60 * 60 * 1000)).toISOString();
+};
+
+/** Heure prévue d'une commande (sans fuseau = enregistrée en UTC), sinon null */
+export const scheduledMs = (raw?: string | null): number | null => {
+  const s = String(raw || '').trim().replace(' ', 'T');
+  if (!s) return null;
+  const t = new Date(/[zZ]$|[+-]\d{2}(:?\d{2})?$/.test(s) ? s : `${s}Z`).getTime();
+  return Number.isFinite(t) ? t : null;
+};

@@ -12,10 +12,23 @@ import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { staffSessionFields, logAction } from '@/lib/staff';
 
+// Supabase rend 1000 lignes au plus par lecture : on lit page par page pour ne jamais tronquer un Z
+const fetchAllRows = async (build: () => any): Promise<{ data: any[] | null; error: any }> => {
+  const rows: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await build().order('id', { ascending: true }).range(from, from + 999);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) return { data: rows, error: null };
+  }
+};
+
 interface CashSessionModalProps {
   onClose: (isSuccess?: boolean) => void;
   currentSessionId: string | null;
   onSessionOpened: (sessionId: string) => void;
+  /** Envoie les tickets restés sur cette caisse ; rend ce qui n'est pas parti (null = illisible) */
+  onFlushOffline?: () => Promise<{ count: number; total: number } | null>;
   onSessionClosed: () => void;
   themeColors?: { primary: string; secondary: string; accent: string };
 }
@@ -35,6 +48,7 @@ const CashSessionModal = ({
   onClose,
   currentSessionId,
   onSessionOpened,
+  onFlushOffline,
   onSessionClosed,
   themeColors = { primary: '#04B855', secondary: '#1f2937', accent: '#FBBF24' }
 }: CashSessionModalProps) => {
@@ -76,25 +90,25 @@ const CashSessionModal = ({
       }
 
       // C. Commandes payées rattachées à la session (exclusion des annulées)
-      const { data: orders, error: ordersErr } = await supabase
+      const { data: orders, error: ordersErr } = await fetchAllRows(() => supabase
         .from('orders')
         .select('total_price, payment_method, cash_amount, order_origin')
         .eq('session_id', sessionId)
         .eq('is_paid', true)
-        .neq('status', 'Annulée');
+        .neq('status', 'Annulée'));
       // Jamais de Z à 0 € parce que la lecture des ventes a échoué
       if (ordersErr) throw ordersErr;
 
       // Ventes par profil utilisateur (lecture à part : si elle échoue, le Z reste identique)
       let staffBreakdown: { name: string; total: number; count: number }[] = [];
       try {
-        const { data: staffRows, error: staffErr } = await supabase
+        const { data: staffRows, error: staffErr } = await fetchAllRows(() => supabase
           .from('orders')
           .select('total_price, staff_name')
           .eq('session_id', sessionId)
           .eq('is_paid', true)
           .neq('status', 'Annulée')
-          .not('staff_name', 'is', null);
+          .not('staff_name', 'is', null));
         if (!staffErr && staffRows && staffRows.length > 0) {
           const byName = new Map<string, { name: string; total: number; count: number }>();
           staffRows.forEach((r: any) => {
@@ -272,6 +286,19 @@ const CashSessionModal = ({
     try {
       const activeRestoId = getActiveRestaurantId() || RESTAURANT_ID;
 
+      // Déjà ouverte sur un autre poste (ou juste avant une coupure) : on la reprend, jamais deux sessions
+      const { data: existing, error: existingErr } = await supabase
+        .from('cash_sessions').select('id')
+        .eq('restaurant_id', activeRestoId).eq('status', 'OPEN').is('closed_at', null)
+        .order('opened_at', { ascending: false }).limit(1).maybeSingle();
+      if (existingErr) throw existingErr;
+      if (existing?.id) {
+        toast.info("Caisse déjà ouverte : session reprise");
+        onSessionOpened(existing.id);
+        onClose(true);
+        return;
+      }
+
       // Écriture sur les deux champs de fond de caisse pour compatibilité totale
       const { data, error } = await supabase
         .from('cash_sessions')
@@ -311,6 +338,16 @@ const CashSessionModal = ({
 
     setIsProcessing(true);
     try {
+      // Ventes restées sur cette caisse (coupure) : envoyées avant de clôturer, sinon elles sortent de ce Z
+      if (onFlushOffline) {
+        const left = await onFlushOffline();
+        if (!left || left.count > 0) {
+          const what = left
+            ? `${left.count} ticket(s) pas encore envoyé(s)${left.total > 0 ? `, dont ${left.total.toFixed(2)} € encaissés` : ''}`
+            : 'Tickets locaux illisibles';
+          if (!window.confirm(`${what}.\nIls ne seront pas dans ce Z.\n\nClôturer quand même ?`)) return;
+        }
+      }
       // Chiffres relus au moment de clôturer : une vente encaissée pendant que l'écran Z était
       // ouvert (autre caisse, livreur, synchro hors-ligne) ne doit pas sortir de tous les Z.
       const fresh = await fetchSessionReportData(currentSessionId, { keepCounted: true, silent: true });
@@ -345,7 +382,7 @@ const CashSessionModal = ({
       };
 
       // Mise à jour de tous les champs de clôture
-      const { error } = await supabase
+      const { data: closedRows, error } = await supabase
         .from('cash_sessions')
         .update({
           status: 'CLOSED',
@@ -360,9 +397,18 @@ const CashSessionModal = ({
           z_ticket_snapshot: JSON.stringify(snapshot),
           ...staffSessionFields('closed')
         })
-        .eq('id', currentSessionId);
+        .eq('id', currentSessionId)
+        .eq('status', 'OPEN')
+        .select('id');
 
       if (error) throw error;
+      // Déjà clôturée sur un autre poste : son Z est gardé, rien n'est écrasé
+      if (!closedRows?.length) {
+        toast.error("Caisse déjà clôturée sur un autre poste");
+        onSessionClosed();
+        onClose(true);
+        return;
+      }
       logAction('z', { sessionId: currentSessionId, details: { total: report.totalSales, especes_comptees: actualCashCounted, ecart: discrepancy } });
 
       const finalZPayload = {

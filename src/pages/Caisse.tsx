@@ -43,6 +43,8 @@ const StockModal = React.lazy(() => import('@/components/StockModal'));
 const OrdersDashboardModal = React.lazy(() => import('@/components/OrdersDashboardModal'));
 import DeliveryPaymentModal, { type DeliveryPayChoice } from '@/components/DeliveryPaymentModal';
 import NewtonsCradleLoader from '@/components/NewtonsCradleLoader';
+import { CART_KEY, chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
+import { ORDER_STATE_COLUMNS, decideOfflineUpdate, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince } from '@/lib/orderGuards';
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 import CashSessionModal from '@/components/CashSessionModal';
@@ -1019,7 +1021,11 @@ const Caisse = () => {
     let cancelled = false;
     const refresh = async () => {
       const now = new Date();
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+      // Service qui passe minuit : on repart de l'ouverture de la caisse
+      const { data: openSession } = await supabase.from('cash_sessions').select('opened_at')
+        .eq('restaurant_id', restoId).eq('status', 'OPEN').is('closed_at', null)
+        .order('opened_at', { ascending: false }).limit(1).maybeSingle();
+      const start = pendingSince((openSession as any)?.opened_at, now);
       const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
       const { count, error } = await supabase
         .from('orders')
@@ -1064,6 +1070,16 @@ const Caisse = () => {
       setCorrectionError('');
     }
   }, [correction, correctionActive, correctionCharged]);
+
+  // Ticket vidé alors que la carte a été débitée : la caissière doit rembourser
+  useEffect(() => {
+    if (cartState.items.length > 0) return;
+    const charge = getCharge(CART_KEY);
+    if (!charge) return;
+    clearCharge(CART_KEY);
+    logAction('correction', { details: { abandon: true, carte_debitee: charge.cents / 100, code_tpe: charge.code } });
+    window.alert(`Carte débitée sans vente : ${chargeLabel(charge)}\nRemboursez le client depuis SumUp.`);
+  }, [cartState.items.length]);
 
   // Écran client (second écran) : panier en direct
   useEffect(() => {
@@ -1141,7 +1157,8 @@ const Caisse = () => {
     return openId;
   };
 
-  const syncOfflineOrders = async () => {
+  // background : relance automatique, sans message tant que rien ne change
+  const syncOfflineOrders = async ({ background = false }: { background?: boolean } = {}) => {
     if (!(window as any).electronAPI?.getOfflineOrders) return;
     // Verrou : une seule synchro à la fois, sinon les mêmes tickets sont envoyés deux fois
     if (isSyncingOfflineRef.current) return;
@@ -1156,7 +1173,7 @@ const Caisse = () => {
       if (openSessionId === undefined) return; // base injoignable : on réessaiera
       if (openSessionId !== currentSessionId) setCurrentSessionId(openSessionId);
 
-      customToast(`Sync de ${offlineOrders.length} ticket(s) local...`, "success");
+      if (!background) customToast(`Sync de ${offlineOrders.length} ticket(s) local...`, "success");
 
       for (const order of offlineOrders) {
         const { offline_id, is_update, target_id, order_number, ...supabasePayload } = order;
@@ -1186,11 +1203,35 @@ const Caisse = () => {
           ['customer_phone', 'customer_address', 'customer_address_complement'].forEach(k => {
             if (updatePayload[k] === null || updatePayload[k] === undefined || updatePayload[k] === '') delete updatePayload[k];
           });
-          const { error: err } = await supabase
-            .from('orders')
-            .update(updatePayload)
-            .eq('id', target_id);
-          error = err;
+          // Payée ou annulée ailleurs pendant la coupure : surtout ne rien écraser
+          const { data: current, error: readErr } = await supabase
+            .from('orders').select(ORDER_STATE_COLUMNS)
+            .eq('id', target_id).eq('restaurant_id', supabasePayload.restaurant_id).maybeSingle();
+          if (readErr) {
+            error = readErr;
+          } else {
+            const decision = decideOfflineUpdate(current as any, { ...supabasePayload, session_id: order.session_id });
+            if (decision.action === 'update') {
+              const { data: done, error: err } = await supabase
+                .from('orders')
+                .update(updatePayload)
+                .eq('id', target_id)
+                .eq('restaurant_id', supabasePayload.restaurant_id)
+                .not('is_paid', 'is', true)
+                .select('id');
+              error = err;
+              // Changée entre la lecture et l'écriture : relue au prochain passage
+              if (!err && !done?.length) error = { message: 'commande modifiée pendant la synchro' } as any;
+            } else if (decision.action === 'conflict') {
+              if (keepSyncConflict(order, decision.reason)) {
+                const amount = Number(supabasePayload.total_price || 0).toFixed(2);
+                window.alert(`Ticket hors ligne non appliqué : commande ${(current as any)?.order_number || order_number || target_id}, ${amount} €\n${decision.reason}.\n${supabasePayload.is_paid ? `Encaissé hors ligne (${supabasePayload.payment_method}) : vérifiez et remboursez si besoin.` : 'Vérifiez la commande.'}`);
+                logAction('correction', { orderId: target_id, details: { synchro: decision.reason, montant: supabasePayload.total_price, paye: !!supabasePayload.is_paid, moyen: supabasePayload.payment_method, code_tpe: supabasePayload.sumup_transaction_id || null } });
+              } else {
+                error = { message: decision.reason } as any; // impossible à garder à part : reste dans la file
+              }
+            }
+          }
         } else {
           // Déjà arrivée en base (réponse perdue avant la coupure) : ne pas la créer une 2e fois
           const ref = supabasePayload.checkout_reference;
@@ -1217,7 +1258,7 @@ const Caisse = () => {
         }
       }
       if (failedCount === 0) customToast("Caisse synchronisée !", "success");
-      else customToast(`${failedCount} ticket(s) hors-ligne non synchronisé(s), nouvel essai plus tard`, "error");
+      else if (!background) customToast(`${failedCount} ticket(s) hors-ligne non synchronisé(s), nouvel essai plus tard`, "error");
     } catch (err) {
       console.error("Échec boucle sync :", err);
     } finally {
@@ -1231,6 +1272,30 @@ const Caisse = () => {
     }
     // currentSessionId : une ouverture de caisse relance l'envoi des tickets restés en local
   }, [isOnline, isAuthenticated, posRestoId, currentSessionId]);
+
+  // Micro-coupure sans perte de connexion visible : rien ne change d'état, donc relance régulière
+  const syncOfflineRef = useRef(syncOfflineOrders);
+  syncOfflineRef.current = syncOfflineOrders;
+  useEffect(() => {
+    if (!isOnline || !isAuthenticated || !posRestoId) return;
+    const timer = window.setInterval(() => { void syncOfflineRef.current({ background: true }); }, 30000);
+    return () => window.clearInterval(timer);
+  }, [isOnline, isAuthenticated, posRestoId]);
+
+  /** Avant le Z : envoie les tickets locaux, rend ce qui reste (null = file illisible) */
+  const flushOfflineOrders = async (): Promise<{ count: number; total: number } | null> => {
+    const api = (window as any).electronAPI;
+    if (!api?.getOfflineOrders) return { count: 0, total: 0 };
+    for (let i = 0; i < 40 && isSyncingOfflineRef.current; i++) await new Promise(r => setTimeout(r, 250));
+    await syncOfflineRef.current({ background: true });
+    try {
+      const left: any[] = (await api.getOfflineOrders()) || [];
+      const paid = left.filter(o => o?.is_paid);
+      return { count: left.length, total: paid.reduce((t, o) => t + (Number(o.total_price) || 0), 0) };
+    } catch {
+      return null;
+    }
+  };
 
   // Profils utilisateurs : rechargés à chaque affichage de l'écran verrouillé (copie locale pour le hors-ligne)
   useEffect(() => {
@@ -1285,28 +1350,19 @@ const Caisse = () => {
 
   useEffect(() => {
     if (isAuthenticated && posRestoId) {
+      let cancelled = false;
+      let retry: ReturnType<typeof setTimeout> | undefined;
       const checkCashSession = async () => {
-        try {
-          const { data } = await supabase
-            .from('cash_sessions')
-            .select('id')
-            .eq('restaurant_id', posRestoId)
-            .eq('status', 'OPEN')
-            .is('closed_at', null)
-            .order('opened_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          if (data) {
-            setCurrentSessionId(data.id);
-          } else {
-            setIsCashSessionModalOpen(true);
-          }
-        } catch (e) {
-          setIsCashSessionModalOpen(true);
-        }
+        // Lecture ratée (coupure) : on ne sait pas, on réessaie. Surtout pas « aucune session »,
+        // sinon la caisse propose d'en ouvrir une deuxième.
+        const openId = await fetchOpenSessionId();
+        if (cancelled) return;
+        if (openId === undefined) { retry = setTimeout(checkCashSession, 5000); return; }
+        if (openId) setCurrentSessionId(openId);
+        else setIsCashSessionModalOpen(true);
       };
       checkCashSession();
+      return () => { cancelled = true; clearTimeout(retry); };
     }
   }, [isAuthenticated, posRestoId, currentSessionId]);
 
@@ -2006,12 +2062,38 @@ const Caisse = () => {
   // Encaissement avec TPE : si un SumUp Solo est choisi pour cette caisse, la part « carte »
   // part d'abord sur le TPE. La commande n'est enregistrée payée qu'une fois le paiement accepté ;
   // refus ou annulation = rien n'est enregistré, la caissière choisit un autre moyen.
+  /** Carte déjà débitée pour ce ticket : ni « En attente » ni « Offert », il faut l'enregistrer avec Payer */
+  const blockedByCharge = () => {
+    const charge = getCharge(chargeKey(loadedOrderId));
+    if (!charge) return false;
+    customToast(`Carte déjà débitée ${chargeLabel(charge)} : appuyez sur Payer`, "error");
+    return true;
+  };
+
   const payWithTerminal = async (
     method: string,
     cashAmount: number = 0,
     discount: { amount: number; label: string; reason: string } | null = null
   ) => {
     if (correctionActiveRef.current) return;
+    if (isSubmittingRef.current || isProcessing || soloBusyRef.current) return;
+    const key = chargeKey(loadedOrderId);
+    // Carte déjà débitée pour cette vente (enregistrement raté) : jamais une deuxième fois
+    const pendingCharge = getCharge(key);
+    if (pendingCharge) {
+      const wantedCents = Math.round(finalTotal * 100) - Math.round((pendingCharge.discount?.amount || 0) * 100);
+      const choice = resolvePendingCharge(key, wantedCents, (m) => window.confirm(m));
+      if (choice === 'stop') return;
+      if (choice === 'use') {
+        soloTxCodeRef.current = pendingCharge.code;
+        try {
+          await finalizePayment(pendingCharge.method, pendingCharge.cashAmount, pendingCharge.discount || null);
+        } finally {
+          soloTxCodeRef.current = null;
+        }
+        return;
+      }
+    }
     const reader = isSoloEnabled() ? getSelectedReader() : null;
     let cardCents = 0;
     if (reader) {
@@ -2040,11 +2122,35 @@ const Caisse = () => {
         customToast("Caisse non reliée à un restaurant : reconnectez-la dans les réglages", "error");
         return;
       }
+      if (loadedOrderId && isOnline) {
+        const { data: current, error: currentErr } = await supabase
+          .from('orders').select(ORDER_STATE_COLUMNS).eq('id', loadedOrderId).maybeSingle();
+        if (currentErr) {
+          customToast("Vérification de la commande impossible : réessayez", "error");
+          return;
+        }
+        if (!current || isPaidState(current as any) || isCancelledState(current as any)) {
+          customToast(
+            !current ? "Commande introuvable : elle a été supprimée"
+              : isCancelledState(current as any) ? "Commande annulée entre-temps : encaissement bloqué"
+              : "Commande déjà encaissée ailleurs : encaissement bloqué",
+            "error"
+          );
+          setIsPaymentModalOpen(false);
+          return;
+        }
+      }
       const outcome = await new Promise<SoloPaymentOutcome>((resolve) => {
         setSoloPayment({ reader, amountCents: cardCents, resolve });
       });
       setSoloPayment(null);
       if (!outcome.ok) return;
+      // Retenu jusqu'à l'enregistrement de la vente (effacé par finalizePayment)
+      setCharge(key, {
+        cents: cardCents,
+        totalCents: Math.round(finalTotal * 100) - Math.round((discount?.amount || 0) * 100),
+        method, cashAmount, discount, code: outcome.code || null, at: Date.now(),
+      });
       soloTxCodeRef.current = outcome.code || null;
       try {
         await finalizePayment(method, cashAmount, discount);
@@ -2086,6 +2192,7 @@ const Caisse = () => {
     // 🛑 Verrou synchrone immédiat : bloque tout double-clic ou rebond tactile
     if (isSubmittingRef.current || isProcessing) return;
     isSubmittingRef.current = true;
+    const paymentKey = chargeKey(loadedOrderId);
     setIsProcessing(true);
     // Commande rouverte : différences à envoyer en cuisine (calculées avant de vider le ticket)
     const kitchenDelta = computeKitchenDelta();
@@ -2151,7 +2258,12 @@ const Caisse = () => {
 
       if (!isOnline) {
         if ((window as any).electronAPI?.saveOfflineOrder) {
-          await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          if (saved?.success === false) {
+            customToast("Vente NON enregistrée : réessayez", "error");
+            return;
+          }
+          clearCharge(paymentKey);
           customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine (hors-ligne)` : `Encaissé (Hors-ligne) ${recordedTotal.toFixed(2)}€`, "success");
           if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
 
@@ -2191,27 +2303,39 @@ const Caisse = () => {
         return;
       }
 
+      const warnPaymentBlocked = (current: any) => {
+        customToast(
+          !current ? "Commande introuvable : elle a été supprimée"
+            : isCancelledState(current) ? "Commande annulée entre-temps : encaissement bloqué"
+            : "Commande déjà encaissée ailleurs : encaissement bloqué",
+          "error"
+        );
+        setIsPaymentModalOpen(false);
+        // La carte venait d'être débitée : la caissière doit le savoir, et le paiement reste retenu
+        const charge = getCharge(paymentKey);
+        if (charge) {
+          logAction('correction', { orderId: loadedOrderId, details: { carte_debitee: charge.cents / 100, code_tpe: charge.code, bloque: true } });
+          window.alert(`Carte débitée en trop : ${chargeLabel(charge)}\nRemboursez le client depuis SumUp.`);
+        }
+      };
+
       let savedOnline = false;
       try {
         if (loadedOrderId) {
           // Commande rouverte : elle doit être encore à encaisser (pas payée ailleurs, pas annulée)
           const { data: current, error: currentErr } = await supabase
-            .from('orders').select('is_paid, payment_status, status').eq('id', loadedOrderId).maybeSingle();
+            .from('orders').select(ORDER_STATE_COLUMNS).eq('id', loadedOrderId).maybeSingle();
           if (currentErr) throw currentErr;
-          if (!current || current.is_paid || current.payment_status === 'paid' || current.status === 'Annulée') {
-            customToast(
-              !current ? "Commande introuvable : elle a été supprimée"
-                : current.status === 'Annulée' ? "Commande annulée entre-temps : encaissement bloqué"
-                : "Commande déjà encaissée ailleurs : encaissement bloqué",
-              "error"
-            );
-            setIsPaymentModalOpen(false);
+          // Déjà enregistrée avec ce même paiement carte (réponse perdue) : rien à refaire
+          const alreadySaved = !!current && !!soloTxCodeRef.current && isSamePayment(current as any, orderPayload as any);
+          if (!alreadySaved && (!current || isPaidState(current as any) || isCancelledState(current as any))) {
+            warnPaymentBlocked(current);
             return;
           }
           const updateData: any = {
             is_paid: true,
             payment_status: 'paid',
-            status: kitchenStatusForLoaded(current.status),
+            status: kitchenStatusForLoaded((current as any).status),
             payment_method: cleanPaymentMethod,
             cash_amount: cashAmount, 
             ...(soloTxCodeRef.current ? { sumup_transaction_id: soloTxCodeRef.current } : {}),
@@ -2231,12 +2355,22 @@ const Caisse = () => {
             updateData.customer_address_complement = getClientComplement(effectiveClient) || null;
           }
 
-          const { error } = await supabase
-            .from('orders')
-            .update(updateData)
-            .eq('id', loadedOrderId);
-          if (error) throw error;
+          if (!alreadySaved) {
+            const { data: done, error } = await supabase
+              .from('orders')
+              .update(updateData)
+              .eq('id', loadedOrderId)
+              .not('is_paid', 'is', true)
+              .select('id');
+            if (error) throw error;
+            if (!done?.length) {
+              // Payée sur un autre poste à l'instant
+              warnPaymentBlocked({ is_paid: true });
+              return;
+            }
+          }
           savedOnline = true;
+          clearCharge(paymentKey);
 
           const { data: orderData } = await supabase.from('orders').select('order_number').eq('id', loadedOrderId).single();
           if (orderData?.order_number) targetOrderNumber = orderData.order_number;
@@ -2251,6 +2385,7 @@ const Caisse = () => {
 
           if (error) throw error;
           savedOnline = true;
+          clearCharge(paymentKey);
           if (insertedOrder?.order_number) {
             targetOrderNumber = insertedOrder.order_number;
           }
@@ -2314,7 +2449,12 @@ const Caisse = () => {
         console.error("Crash réseau inattendu, bascule de secours locale :", describeDbError(e));
         if ((window as any).electronAPI?.saveOfflineOrder) {
           orderPayload.order_number = targetOrderNumber;
-          await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          if (saved?.success === false) {
+            customToast("Vente NON enregistrée : réessayez", "error");
+            return;
+          }
+          clearCharge(paymentKey);
           customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine (local)` : `Encaissé (Local de secours) ${recordedTotal.toFixed(2)}€`, "success");
           if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
           
@@ -2367,7 +2507,8 @@ const Caisse = () => {
   const processPendingOrder = async (deliveryPay?: DeliveryPayChoice | null) => {
     if (cartState.items.length === 0) return;
     if (correctionActiveRef.current) { customToast("Correction en cours : validez avec Payer", "error"); return; }
-    
+    if (blockedByCharge()) return;
+
     if (isSubmittingRef.current || isProcessing) return;
     isSubmittingRef.current = true;
     setIsProcessing(true);
@@ -2427,19 +2568,37 @@ const Caisse = () => {
         session_id: sessionId 
       };
 
+      // Mêmes tickets en ligne, hors ligne et en secours : consigne livreur puis cuisine
+      const printPendingTickets = () => {
+        if (deliveryPay && getSecureSetting('auto_print_receipt', 'true') !== 'false') {
+          const note = deliveryPayNote(deliveryPay, finalTotal);
+          const baseComment = orderPayload.comment ? `${orderPayload.comment} | ` : '';
+          receiptPrint = generateAndPrintReceipt(
+            restaurantInfo, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
+            cartState.items, subtotal, activeDeliveryFee, finalTotal, 0,
+            { ...(effectiveClient || {}), comment: `${baseComment}${note}` }, optionGroupMapping
+          );
+        }
+        const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
+        if (isKitchenTicketEnabled && !loadedOrderId) {
+          receiptPrint.finally(() => setTimeout(async () => {
+            await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
+          }, 500));
+        } else if (isKitchenTicketEnabled && kitchenDelta) {
+          receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
+        }
+      };
+
       if (!isOnline) {
         if ((window as any).electronAPI?.saveOfflineOrder) {
-          await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          if (saved?.success === false) {
+            customToast("Commande NON enregistrée : réessayez", "error");
+            return;
+          }
           customToast(`En attente (Hors-ligne) ${finalTotal.toFixed(2)}€`, "success");
           
-          const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-          if (isKitchenTicketEnabled && !loadedOrderId) {
-            receiptPrint.finally(() => setTimeout(async () => {
-              await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
-            }, 500));
-          } else if (isKitchenTicketEnabled && kitchenDelta) {
-            receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
-          }
+          printPendingTickets();
 
           clearCart();
           setLoadedOrderId(null);
@@ -2522,25 +2681,7 @@ const Caisse = () => {
           "success"
         );
 
-        // Ticket de livraison avec la consigne de paiement (CB / espèces, billet, monnaie à rendre)
-        if (deliveryPay && getSecureSetting('auto_print_receipt', 'true') !== 'false') {
-          const note = deliveryPayNote(deliveryPay, finalTotal);
-          const baseComment = orderPayload.comment ? `${orderPayload.comment} | ` : '';
-          receiptPrint = generateAndPrintReceipt(
-            restaurantInfo, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
-            cartState.items, subtotal, activeDeliveryFee, finalTotal, 0,
-            { ...(effectiveClient || {}), comment: `${baseComment}${note}` }, optionGroupMapping
-          );
-        }
-        
-        const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-        if (isKitchenTicketEnabled && !loadedOrderId) {
-          receiptPrint.finally(() => setTimeout(async () => {
-            await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
-          }, 500));
-        } else if (isKitchenTicketEnabled && kitchenDelta) {
-          receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(targetOrderNumber, orderPayload.comment || '', orderPayload.customer_name || '', kitchenDelta); }, 500));
-        }
+        printPendingTickets();
 
         clearCart();
         setLoadedOrderId(null);
@@ -2571,9 +2712,14 @@ const Caisse = () => {
         console.error("Crash réseau inattendu, bascule de secours locale :", describeDbError(e));
         if ((window as any).electronAPI?.saveOfflineOrder) {
           orderPayload.order_number = targetOrderNumber;
-          await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          if (saved?.success === false) {
+            customToast("Commande NON enregistrée : réessayez", "error");
+            return;
+          }
           customToast(`En attente (Sauvegardé localement) ${finalTotal.toFixed(2)}€`, "success");
-          
+          printPendingTickets();
+
           clearCart();
           setLoadedOrderId(null);
           setDeliveryFee(0);
@@ -3068,12 +3214,13 @@ const Caisse = () => {
 
       <AnimatePresence>
         {isPaymentModalOpen && (
-          <PaymentModal subtotal={finalTotal} deliveryFee={activeDeliveryFee} themeColors={themeColors} onClose={() => setIsPaymentModalOpen(false)} onConfirm={payWithTerminal} onOffer={(d: any) => finalizePayment('', 0, d)} isProcessing={isProcessing} />
+          <PaymentModal subtotal={finalTotal} deliveryFee={activeDeliveryFee} themeColors={themeColors} onClose={() => setIsPaymentModalOpen(false)} onConfirm={payWithTerminal} onOffer={(d: any) => { if (blockedByCharge()) return; finalizePayment('', 0, d); }} isProcessing={isProcessing} />
         )}
       </AnimatePresence>
 
       {isCashSessionModalOpen && (
         <CashSessionModal 
+          onFlushOffline={flushOfflineOrders}
           restaurantId={posRestoId}
           onClose={(isSuccess?: boolean) => {
             if (!currentSessionId && isSuccess !== true) {

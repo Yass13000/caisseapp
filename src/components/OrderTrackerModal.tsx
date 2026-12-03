@@ -29,6 +29,8 @@ import { PaymentModal } from '@/pages/Caisse';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { staffOrderFields, logAction } from '@/lib/staff';
+import { chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
+import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince } from '@/lib/orderGuards';
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 
@@ -150,11 +152,23 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   /**
    * Fait payer la part CB sur le TPE avant de valider la commande.
    * Renvoie null si le paiement n'a pas abouti (rien ne doit être validé),
-   * sinon le code de transaction SumUp (ou '' si pas de TPE / pas de part CB).
+   * sinon le paiement à enregistrer (code vide si pas de TPE / pas de part CB).
+   * Carte déjà débitée pour cette commande (enregistrement raté) : reprise sans deuxième débit.
    */
-  const chargeOnTerminal = async (order: any, cardCents: number): Promise<string | null> => {
+  const chargeOnTerminal = async (
+    order: any, method: string, cashAmount: number, isDelivery: boolean
+  ): Promise<{ code: string; method: string; cashAmount: number } | null> => {
+    const key = chargeKey(order.id);
+    const plain = { code: '', method, cashAmount };
+    const pending = getCharge(key);
+    if (pending) {
+      const choice = resolvePendingCharge(key, Math.round(Number(order.total_price || 0) * 100), (m) => window.confirm(m));
+      if (choice === 'stop') return null;
+      if (choice === 'use') return { code: pending.code || '', method: pending.method, cashAmount: pending.cashAmount };
+    }
+    const cardCents = isDelivery ? 0 : cardCentsFor(method, order.total_price);
     const reader = isSoloEnabled() ? getSelectedReader() : null;
-    if (!reader || cardCents <= 0) return '';
+    if (!reader || cardCents <= 0) return plain;
     // Jamais débiter une commande déjà encaissée ailleurs entre-temps
     const { data: current, error } = await supabase.from('orders').select('is_paid, payment_status, status').eq('id', order.id).maybeSingle();
     if (error) { toast.error("Vérification de la commande impossible : réessayez"); return null; }
@@ -168,7 +182,41 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     });
     setSoloPayment(null);
     if (!outcome.ok) return null;
-    return outcome.code || '';
+    setCharge(key, { cents: cardCents, totalCents: Math.round(Number(order.total_price || 0) * 100), method, cashAmount, code: outcome.code || null, at: Date.now() });
+    return { ...plain, code: outcome.code || '' };
+  };
+
+  /**
+   * Enregistre le paiement, seulement si la commande est encore à encaisser.
+   * false = payée ou annulée ailleurs entre-temps (la caissière est prévenue).
+   */
+  const savePayment = async (order: any, payload: any): Promise<boolean> => {
+    const key = chargeKey(order.id);
+    const { data: updated, error } = await supabase
+      .from('orders')
+      .update(payload)
+      .eq('id', order.id)
+      .not('is_paid', 'is', true)
+      .neq('status', 'Annulée')
+      .select('id');
+    if (error) throw error;
+    if (!updated?.length) {
+      const charge = getCharge(key);
+      const { data: current, error: readErr } = await supabase.from('orders').select(ORDER_STATE_COLUMNS).eq('id', order.id).maybeSingle();
+      if (readErr) throw readErr;
+      // Même paiement carte déjà enregistré (réponse perdue) : c'est bon
+      if (!charge || !current || !isSamePayment(current as any, { ...payload, total_price: order.total_price, cash_amount: payload.cash_amount ?? (current as any).cash_amount })) {
+        toast.error(!current ? "Commande introuvable" : isCancelledState(current as any) ? "Commande annulée entre-temps" : "Commande déjà encaissée");
+        if (charge) {
+          logAction('correction', { orderId: order.id, details: { carte_debitee: charge.cents / 100, code_tpe: charge.code, bloque: true } });
+          window.alert(`Carte débitée en trop : ${chargeLabel(charge)}\nRemboursez le client depuis SumUp.`);
+        }
+        if (current) setOrders(prev => prev.filter(o => o.id !== order.id));
+        return false;
+      }
+    }
+    clearCharge(key);
+    return true;
   };
   const [optionGroupMapping, setOptionGroupMapping] = useState<Record<string, string>>({});
   
@@ -208,8 +256,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     }
   };
 
-  const fetchPendingOrders = async () => {
-    setIsLoading(true);
+  const fetchPendingOrders = async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const activeRestoId = (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null) 
         || localStorage.getItem('pos_restaurant_id') 
@@ -226,7 +274,14 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       const startOfDayLocal = new Date(year, month - 1, day, 0, 0, 0, 0);
       const endOfDayLocal = new Date(year, month - 1, day, 23, 59, 59, 999);
 
-      const startOfDay = startOfDayLocal.toISOString();
+      let startOfDay = startOfDayLocal.toISOString();
+      // Aujourd'hui : un service qui passe minuit garde ses commandes à encaisser
+      if (currentDate === getLocalToday()) {
+        const { data: openSession } = await supabase.from('cash_sessions').select('opened_at')
+          .eq('restaurant_id', activeRestoId).eq('status', 'OPEN').is('closed_at', null)
+          .order('opened_at', { ascending: false }).limit(1).maybeSingle();
+        startOfDay = pendingSince((openSession as any)?.opened_at);
+      }
       const endOfDay = endOfDayLocal.toISOString();
 
       const { data, error } = await supabase
@@ -242,7 +297,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       if (error) throw error;
       setOrders(data || []);
     } catch (e) {
-      toast.error("Erreur lors de la récupération des commandes");
+      if (!silent) toast.error("Erreur lors de la récupération des commandes");
     } finally {
       setIsLoading(false);
     }
@@ -268,6 +323,14 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     fetchPendingOrders(); 
   }, [filterDate, sortOrder]);
 
+  // Filet de sécurité si le temps réel décroche : relecture discrète toutes les 20 s et au retour de veille
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') fetchPendingOrders(true); };
+    const timer = window.setInterval(tick, 20000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  }, []);
+
   useEffect(() => {
     const activeRestoId = (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null) 
       || localStorage.getItem('pos_restaurant_id') 
@@ -287,7 +350,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         },
         () => {
           if (reloadTimer) clearTimeout(reloadTimer);
-          reloadTimer = setTimeout(() => { reloadTimer = null; fetchPendingOrders(); }, 600);
+          reloadTimer = setTimeout(() => { reloadTimer = null; fetchPendingOrders(true); }, 600);
         }
       )
       .subscribe();
@@ -502,14 +565,15 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       // Commande comptoir / borne : le montant part sur le TPE. Une livraison est seulement validée.
       const isDelivery = String(order?.order_type_id || '') === ORDER_TYPE_ID.LIVRAISON;
-      const txCode = isDelivery ? '' : await chargeOnTerminal(order, cardCentsFor('Carte bancaire', order.total_price));
-      if (txCode === null) return;
+      const paid = await chargeOnTerminal(order, 'Carte bancaire', 0, isDelivery);
+      if (!paid) return;
 
       const updatePayload: any = { 
         is_paid: true,
         payment_status: 'paid',
-        payment_method: 'Carte bancaire',
-        ...(txCode ? { sumup_transaction_id: txCode } : {}),
+        payment_method: paid.method,
+        ...(paid.cashAmount > 0 ? { cash_amount: paid.cashAmount } : {}),
+        ...(paid.code ? { sumup_transaction_id: paid.code } : {}),
         ...staffOrderFields(),
       };
 
@@ -517,12 +581,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         updatePayload.session_id = activeSessionId;
       }
 
-      const { error } = await supabase
-        .from('orders')
-        .update(updatePayload)
-        .eq('id', order.id);
-
-      if (error) throw error;
+      if (!(await savePayment(order, updatePayload))) return;
 
       const pointsToEarn = Number(order.points_earned) || 0;
       if (order.user_id && order.user_id !== "00000000-0000-0000-0000-000000000000" && pointsToEarn > 0) {
@@ -590,15 +649,17 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       }
 
       const isDelivery = String(paymentOrder?.order_type_id || '') === ORDER_TYPE_ID.LIVRAISON;
-      const txCode = isDelivery ? '' : await chargeOnTerminal(paymentOrder, cardCentsFor(method, paymentOrder.total_price));
-      if (txCode === null) return;
+      const paid = await chargeOnTerminal(paymentOrder, method, cashAmount, isDelivery);
+      if (!paid) return;
+      method = paid.method;
+      cashAmount = paid.cashAmount;
 
       const updatePayload: any = {
         is_paid: true,
         payment_status: 'paid',
         payment_method: method,
         cash_amount: cashAmount,
-        ...(txCode ? { sumup_transaction_id: txCode } : {}),
+        ...(paid.code ? { sumup_transaction_id: paid.code } : {}),
         ...staffOrderFields(),
       };
 
@@ -606,12 +667,11 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         updatePayload.session_id = activeSessionId;
       }
 
-      const { error } = await supabase
-        .from('orders')
-        .update(updatePayload)
-        .eq('id', paymentOrder.id);
-
-      if (error) throw error;
+      if (!(await savePayment(paymentOrder, updatePayload))) {
+        setIsPaymentModalOpen(false);
+        setPaymentOrder(null);
+        return;
+      }
 
       const pointsToEarn = Number(paymentOrder.points_earned) || 0;
       if (paymentOrder.user_id && paymentOrder.user_id !== "00000000-0000-0000-0000-000000000000" && pointsToEarn > 0) {
@@ -676,11 +736,19 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     try {
       // Plus de suppression définitive : la commande est conservée avec le statut « Annulée »
       // (exclue du ticket Z et des listes en cours, visible dans l'historique)
-      const { error } = await supabase
+      // Seulement si elle n'a pas été encaissée entre-temps (sinon : annulation avec remboursement, depuis l'historique)
+      const { data: cancelled, error } = await supabase
         .from('orders')
         .update({ status: 'Annulée' })
-        .eq('id', order.id);
+        .eq('id', order.id)
+        .not('is_paid', 'is', true)
+        .select('id');
       if (error) throw error;
+      if (!cancelled?.length) {
+        toast.error("Commande déjà encaissée : annulez-la depuis l'historique");
+        fetchPendingOrders(true);
+        return;
+      }
       toast.success("Commande annulée");
       logAction('annulation', { orderId: order.id, details: { numero: order.order_number || null, total: order.total_price ?? null } });
       setOrders(prevOrders => prevOrders.filter(o => o.id !== order.id));
