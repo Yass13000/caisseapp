@@ -1,24 +1,49 @@
 // Badge automatique de l'appareil. Règle absolue : il ne doit JAMAIS empêcher une vente.
-// Service absent, refus, coupure, jeton périmé : la requête part exactement comme avant.
-// Fichier identique dans Borne, Caisse, KDS et ScreenCall.
-type Saved = { id: string; secret: string; restaurant_id: string };
-type Options = { app: 'borne' | 'caisse' | 'kds' | 'ecran'; supabaseUrl: string; anonKey: string; restaurantId: () => string | null | undefined };
+// Service absent, refus, coupure : la requête part exactement comme avant.
+// Un appareil sans badge (magasin non inscrit) n'attend rien et n'envoie rien de différent.
+// Fichier identique dans Borne, Caisse, KDS, ScreenCall et l'application client.
+type Saved = { id: string; secret: string; restaurant_id: string; token?: string; until?: number };
+type Options = {
+  app: 'borne' | 'caisse' | 'kds' | 'ecran' | 'client';
+  supabaseUrl: string;
+  anonKey: string;
+  restaurantId: () => string | null | undefined;
+};
 
 const ENDPOINT = 'https://borne1313.vercel.app/api/device-badge';
 const KEY = 'device_badge';
-const RETRY_MS = 30 * 60 * 1000;
+const RETRY_MS = 30 * 60 * 1000;      // magasin non inscrit ou service absent
+const RETRY_SAVED_MS = 60 * 1000;     // appareil déjà badgé : on réessaie vite
+const RENEW_MS = 12 * 60 * 60 * 1000;
+const WAIT_MS = 4000;
 
 let options: Options | null = null;
-let token: { value: string; restaurant_id: string; until: number } | null = null;
 let nextTry = 0;
 let running: Promise<void> | null = null;
 let onToken: () => void = () => {};
 
-const readSaved = (): Saved | null => {
+const read = (): Saved | null => {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) || 'null');
     return v?.id && v?.secret && v?.restaurant_id ? v : null;
   } catch { return null; }
+};
+
+let saved: Saved | null = read();
+const write = (v: Saved | null): void => {
+  saved = v;
+  try {
+    if (v) localStorage.setItem(KEY, JSON.stringify(v));
+    else localStorage.removeItem(KEY);
+  } catch { /* gardé en mémoire seulement */ }
+};
+
+/** Badge de CET appareil pour le magasin actuel (aucun appel si l'appareil n'a jamais eu de badge). */
+const mine = (): Saved | null => (saved && saved.restaurant_id === options?.restaurantId() ? saved : null);
+const activeToken = (): string | null => {
+  if (!saved) return null;
+  const m = mine();
+  return m?.token && Date.now() < (m.until || 0) ? m.token : null;
 };
 
 const post = async (body: unknown): Promise<{ status: number; data: any }> => {
@@ -33,50 +58,65 @@ const post = async (body: unknown): Promise<{ status: number; data: any }> => {
 const refresh = async (): Promise<void> => {
   const restaurant_id = options?.restaurantId();
   if (!options || !restaurant_id) return;
-  nextTry = Date.now() + RETRY_MS;
+  const m = mine();
+  nextTry = Date.now() + (m ? RETRY_SAVED_MS : RETRY_MS);
   try {
-    const saved = readSaved();
-    const mine = saved?.restaurant_id === restaurant_id ? saved : null;
-    const { status, data } = mine
-      ? await post({ action: 'renew', id: mine.id, secret: mine.secret })
+    const hadToken = Boolean(activeToken());
+    const { status, data } = m
+      ? await post({ action: 'renew', id: m.id, secret: m.secret, restaurant_id })
       : await post({ action: 'enroll', app: options.app, restaurant_id });
-    if (status === 403 && mine) { localStorage.removeItem(KEY); token = null; return; }
-    if (status !== 200 || !data?.token || data.restaurant_id !== restaurant_id) return;
-    if (!mine) localStorage.setItem(KEY, JSON.stringify({ id: data.id, secret: data.secret, restaurant_id }));
-    // Durée comptée sur l'appareil : une horloge fausse ne gêne pas
+    if (status === 403 && m) { write(null); nextTry = 0; return; }
+    if (status !== 200 || typeof data?.token !== 'string' || data.restaurant_id !== restaurant_id) return;
+    if (options.restaurantId() !== restaurant_id) return;
     const life = Number(data.expires_in) * 1000;
-    token = { value: data.token, restaurant_id, until: Date.now() + life * 0.9 };
-    nextTry = Date.now() + life / 2;
+    if (!(life > 0)) return;
+    const base = m || { id: String(data.id), secret: String(data.secret), restaurant_id };
+    // Durée comptée sur l'appareil : une horloge fausse ne gêne pas
+    write({ id: base.id, secret: base.secret, restaurant_id, token: data.token, until: Date.now() + life * 0.9 });
+    nextTry = Date.now() + Math.min(RENEW_MS, life / 2);
     onToken();
+    // Premier badge obtenu : les écrans relisent leurs données (même signal qu'un retour d'internet)
+    if (!hadToken && options.app !== 'client' && typeof window !== 'undefined') window.dispatchEvent(new Event('online'));
   } catch { /* on réessaiera, sans rien bloquer */ }
 };
 
-const tick = () => {
+const tick = (): void => {
   if (running || Date.now() < nextTry) return;
   running = refresh().finally(() => { running = null; });
 };
 
-const activeToken = (): string | null =>
-  token && Date.now() < token.until && token.restaurant_id === options?.restaurantId() ? token.value : null;
+/** Appareil badgé dont le jeton manque : on le redemande, sans jamais attendre plus de 4 secondes. */
+const recover = async (): Promise<string | null> => {
+  tick();
+  if (running) await Promise.race([running, new Promise<void>((r) => setTimeout(r, WAIT_MS))]);
+  return activeToken();
+};
 
-/** Entoure le fetch de Supabase. Ne touche ni aux utilisateurs connectés, ni aux fichiers, ni au temps réel. */
+/** Entoure le fetch de Supabase. Ne touche ni aux utilisateurs connectés, ni aux fichiers. */
 export const badgeFetch = (o: Options, base: typeof fetch = (i, n) => fetch(i, n)): typeof fetch => {
   options = o;
   return async (input, init: RequestInit = {}) => {
-    const badge = activeToken();
+    if (!mine()) return base(input, init);
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : '';
     const headers = new Headers(init.headers);
-    if (!badge || !url.startsWith(`${o.supabaseUrl}/rest/v1/`) || headers.get('Authorization') !== `Bearer ${o.anonKey}`) return base(input, init);
-    headers.set('Authorization', `Bearer ${badge}`);
-    const res = await base(input, { ...init, headers });
+    if (!url.startsWith(`${o.supabaseUrl}/rest/v1/`) || headers.get('Authorization') !== `Bearer ${o.anonKey}`) return base(input, init);
+    const badge = activeToken() || (await recover());
+    if (!badge) return base(input, init);
+    const send = (t: string) => {
+      const h = new Headers(init.headers);
+      h.set('Authorization', `Bearer ${t}`);
+      return base(input, { ...init, headers: h });
+    };
+    const res = await send(badge);
     if (res.status !== 401) return res;
     // PGRST30x = jeton invalide ou périmé. Un simple refus de droits (42501) est rendu tel quel.
     const code = await res.clone().json().then((b) => String(b?.code || ''), () => '');
     if (code && !code.startsWith('PGRST3')) return res;
-    // Jeton refusé AVANT toute écriture : on l'oublie et la même requête repart comme avant
-    token = null;
-    nextTry = Date.now() + RETRY_MS;
-    return base(input, init);
+    // Jeton refusé AVANT toute écriture : nouveau jeton, sinon la même requête repart comme avant
+    const m = mine();
+    if (m && m.token === badge) { write({ id: m.id, secret: m.secret, restaurant_id: m.restaurant_id }); nextTry = 0; }
+    const fresh = await recover();
+    return fresh ? send(fresh) : base(input, init);
   };
 };
 
@@ -91,16 +131,21 @@ export const attachBadgeRealtime = (client: { realtime: any }): void => {
     if (typeof before !== 'function') return;
     realtime.accessToken = async () => {
       const current = await before();
-      const badge = activeToken();
-      return badge && current === options?.anonKey ? badge : current;
+      if (current !== options?.anonKey || !mine()) return current;
+      return activeToken() || (await recover()) || current;
     };
     onToken = () => { Promise.resolve(realtime.setAuth()).catch(() => {}); };
+    if (activeToken()) onToken();
   } catch { /* temps réel inchangé */ }
 };
 
-/** Au démarrage de l'application : en arrière-plan, après l'affichage. */
+/** Au démarrage : tout de suite si l'appareil a déjà un badge, sinon après l'affichage. */
 export const startDeviceBadge = (): void => {
   if (typeof window === 'undefined') return;
-  setTimeout(tick, 8000);
+  if (saved) tick();
+  else setTimeout(tick, options?.app === 'client' ? 1500 : 8000);
   setInterval(tick, 60000);
 };
+
+/** Téléphone sans compte : identifiant recopié par le serveur lors d'un paiement en ligne. */
+export const guestId = (): string | null => (activeToken() ? mine()?.id || null : null);
