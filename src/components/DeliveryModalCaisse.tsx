@@ -23,6 +23,12 @@ const groupRestoIds = async (restoId: string): Promise<{ ids: string[]; account:
  * une adresse de livraison ponctuelle ne remplace plus l'adresse de son compte dans l'appli.
  */
 const saveClientHere = async (client: any, restoId: string, fields: Record<string, unknown>) => {
+  // Client absent de la liste chargée : sa vraie fiche est relue (ici, sinon celle du compte)
+  if (client?.id && !client.restaurant_id) {
+    const { data: rows } = await supabase.from('profiles').select('*').eq('id', client.id);
+    const here = (rows || []).find((r: any) => r.restaurant_id === restoId);
+    client = here || (rows || [])[0] || { ...client, restaurant_id: restoId };
+  }
   if (!client || client.restaurant_id === restoId) {
     return supabase.from('profiles').update(fields)
       .eq('id', client?.id).eq('restaurant_id', restoId).select('*').single();
@@ -265,7 +271,8 @@ export const DeliveryModalCaisse = ({
       const { ids, account } = await groupRestoIds(activeRestoId);
       let query = supabase.from('profiles').select('*').in('restaurant_id', ids);
       query = searchMode === 'phone'
-        ? query.ilike('phone', `%${term}%`)
+        // Chiffres dans l'ordre, espaces ou points permis entre eux (« 06 12 34… » est retrouvé)
+        ? query.ilike('phone', `%${term.replace(/\D/g, '').split('').join('%')}%`)
         : query.or(`customer_name.ilike.%${term}%,address.ilike.%${term}%,address_complement.ilike.%${term}%`);
       const { data } = await query.order('created_at', { ascending: false }).limit(50);
       if (cancelled || !data?.length) return;
@@ -503,7 +510,7 @@ export const DeliveryModalCaisse = ({
     try {
       if (selectedClientId) {
         const { data: updatedProfile, error } = await saveClientHere(
-          clients.find(c => c.id === selectedClientId) || { id: selectedClientId, restaurant_id: activeRestoId },
+          clients.find(c => c.id === selectedClientId) || { id: selectedClientId },
           activeRestoId,
           { customer_name: name.trim(), phone: cleanPhone, address: fullAddress, address_complement: cleanComplement },
         );
@@ -615,7 +622,7 @@ export const DeliveryModalCaisse = ({
     } else {
       try {
         const { data: updatedProfile, error } = await saveClientHere(
-          clients.find(c => c.id === finalClientId) || { id: finalClientId, restaurant_id: activeRestoId },
+          clients.find(c => c.id === finalClientId) || { id: finalClientId },
           activeRestoId,
           { customer_name: name.trim(), phone: cleanPhone, address: fullAddress, address_complement: cleanComplement },
         );

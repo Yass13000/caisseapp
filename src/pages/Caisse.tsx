@@ -1216,7 +1216,8 @@ const Caisse = () => {
           if (readErr) {
             error = readErr;
           } else {
-            const decision = decideOfflineUpdate(current as any, { ...supabasePayload, session_id: order.session_id });
+            // Session réellement écrite (rattachée si celle d'origine était clôturée) : sinon faux « déjà encaissée »
+            const decision = decideOfflineUpdate(current as any, { ...supabasePayload, session_id: supabasePayload.session_id || order.session_id });
             if (decision.action === 'update') {
               const { data: done, error: err } = await supabase
                 .from('orders')
@@ -1690,9 +1691,11 @@ const Caisse = () => {
   };
 
   /** Commande rouverte encaissée telle quelle : mêmes lignes, sans remise, même type, mêmes frais */
-  const loadedUnchangedForReceipt = () => {
+  // hasDiscount : remise appliquée à l'encaissement (elle n'existe que dans la fenêtre de paiement ;
+  // avant, la variable lue ici n'existait pas → plantage après un encaissement hors ligne)
+  const loadedUnchangedForReceipt = (hasDiscount = false) => {
     const snap = loadedPrintRef.current;
-    if (!snap || !isLoadedUnchanged() || discount) return false;
+    if (!snap || !isLoadedUnchanged() || hasDiscount) return false;
     if (snap.type !== null && snap.type !== orderType) return false;
     return Math.abs((Number(deliveryFee) || 0) - snap.fee) < 0.005;
   };
@@ -2305,7 +2308,7 @@ const Caisse = () => {
           // Hors ligne : on se fie à ce qu'on savait en ouvrant la commande
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt())) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount))) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
           
@@ -2437,7 +2440,7 @@ const Caisse = () => {
         const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current
           && (await claimTickets(loadedOrderId)) === 'taken';
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-        if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt())) {
+        if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount))) {
           receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
         }
         
@@ -2496,7 +2499,7 @@ const Caisse = () => {
           // Hors ligne : on se fie à ce qu'on savait en ouvrant la commande
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt())) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount))) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
 

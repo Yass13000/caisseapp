@@ -47,9 +47,14 @@ const appWindowStart = () => Date.now() - WINDOW_MINUTES * 60000;
 const isBornePending = (o: any) => o && o.kitchen_print_requested_at && !o.kitchen_printed_at && o.status !== 'Annulée';
 // « fresh » : commande annoncée en direct à sa création. Son heure vient du téléphone du client
 // (parfois mal réglé) : on ne la contrôle que pour le rattrapage, jamais pour une arrivée en direct.
+// Précommande (passée plus tôt pour plus tard, ex. à 11 h pour 20 h 30) : rattrapée tant que son
+// heure prévue n'est pas passée, même si la caisse était éteinte quand elle est arrivée
+const isUpcomingPreorder = (o: any) =>
+  Date.parse(o?.scheduled_time || '') >= appWindowStart()
+  && Date.parse(o?.created_at || '') >= Date.now() - 24 * 3600000;
 const isAppPending = (o: any, fresh = false) =>
   o && isAppOrder(o) && !o.kitchen_printed_at && o.status !== 'Annulée'
-  && (fresh || Date.parse(o.created_at || '') >= appWindowStart());
+  && (fresh || Date.parse(o.created_at || '') >= appWindowStart() || isUpcomingPreorder(o));
 const isPending = (o: any, fresh = false) => isBornePending(o) || isAppPending(o, fresh);
 
 /**
@@ -191,6 +196,9 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       if (!key || stopped || busy.has(key) || !isPending(order, fresh) || !canPrint()) return;
       const fromApp = isAppPending(order, fresh);
       if (!fromApp && !isBorneKitchenPrintEnabled()) return;
+      // Commande app : seule une caisse qui imprime les tickets cuisine la réserve (sinon une caisse
+      // au ticket cuisine coupé la marquait « imprimée » et la cuisine ne recevait jamais rien)
+      if (fromApp && getSetting('print_kitchen_ticket', 'true') === 'false') return;
       const tried = attempts.get(key);
       if (tried && tried.n >= MAX_ATTEMPTS) {
         if (Date.now() - tried.at < PAUSE_MS) return;
@@ -255,7 +263,8 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
         .eq('order_origin', 'app')
         .is('kitchen_printed_at', null)
         .neq('status', 'Annulée')
-        .gte('created_at', new Date(appWindowStart()).toISOString())
+        .gte('created_at', new Date(Date.now() - 24 * 3600000).toISOString())
+        .or(`created_at.gte.${new Date(appWindowStart()).toISOString()},scheduled_time.gte.${new Date(appWindowStart()).toISOString()}`)
         .order('created_at', { ascending: true })
         .limit(20);
       for (const o of appOrders || []) await handle(o);
