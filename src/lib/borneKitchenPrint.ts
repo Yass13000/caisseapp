@@ -53,6 +53,29 @@ const isAppPending = (o: any, fresh = false) =>
   && (fresh || Date.parse(o.created_at || '') >= appWindowStart());
 const isPending = (o: any, fresh = false) => isBornePending(o) || isAppPending(o, fresh);
 
+/**
+ * À l'encaissement : réserve l'impression des tickets de la commande, en une seule opération
+ * (la même que l'impression automatique à l'arrivée, donc jamais les deux à la fois).
+ *  'mine'  : personne ne les avait imprimés → à imprimer maintenant
+ *  'taken' : déjà sortis (ou en cours d'impression par une autre caisse) → ne rien réimprimer
+ *  'error' : réseau indisponible → on imprime, comme avant
+ */
+export const claimTickets = async (orderId: any): Promise<'mine' | 'taken' | 'error'> => {
+  if (orderId === null || orderId === undefined || orderId === '') return 'error';
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .update({ kitchen_printed_at: new Date().toISOString() })
+      .eq('id', orderId)
+      .is('kitchen_printed_at', null)
+      .select('id');
+    if (error) return 'error';
+    return data && data.length > 0 ? 'mine' : 'taken';
+  } catch {
+    return 'error';
+  }
+};
+
 /** Ticket cuisine complet imprimé à l'encaissement : noté sur la commande, la caisse ne le réimprimera pas */
 export const markKitchenPrinted = (orderId: any) => {
   if (orderId === null || orderId === undefined || orderId === '') return;
@@ -143,7 +166,7 @@ export const printAppOrderTickets = async (order: any, restaurantId: string): Pr
         receipt.topBanner = 'COMMANDE APP';
         receipt.topBannerSub = [order.is_paid ? 'DÉJÀ PAYÉE' : 'À ENCAISSER', forTime].filter(Boolean).join('\n');
         const res = await api.printReceipt(receipt, getSetting('imprimante_caisse', undefined) || undefined);
-        if (!res?.success) toast.error(`Ticket caisse de la commande app ${order.order_number || ''} non imprimé`, { duration: 8000 });
+        if (!res?.success) toast.error(`Ticket caisse de la commande app ${order.order_number || ''} non imprimé : réimprimez-le depuis le suivi`, { duration: 15000 });
       }
     } catch { /* la cuisine est servie : pas de nouvel essai */ }
   }
@@ -187,14 +210,21 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
         claim = fromApp ? claim.eq('order_origin', 'app') : claim.not('kitchen_print_requested_at', 'is', null);
         const { data: claimed, error } = await claim.select('*');
         if (error || !claimed || claimed.length === 0) return;
-        const ok = fromApp
-          ? await printAppOrderTickets(claimed[0], restaurantId)
-          : await printBorneKitchenTicket(claimed[0], restaurantId);
+        let ok = false;
+        try {
+          ok = fromApp
+            ? await printAppOrderTickets(claimed[0], restaurantId)
+            : await printBorneKitchenTicket(claimed[0], restaurantId);
+        } catch {
+          ok = false; // ticket illisible, imprimante qui plante… : la réservation est rendue
+        }
         if (!ok) {
           const n = (attempts.get(key)?.n || 0) + 1;
           attempts.set(key, { n, at: Date.now() });
-          // Rendue : cette caisse (ou une autre) réessaiera
-          await supabase.from('orders').update({ kitchen_printed_at: null }).eq('id', order.id);
+          // Rendue : cette caisse (ou une autre) réessaiera. Un 2e essai si le réseau a coupé.
+          const release = () => supabase.from('orders').update({ kitchen_printed_at: null }).eq('id', order.id);
+          const { error: relErr } = await release();
+          if (relErr) await release();
           if (n >= MAX_ATTEMPTS) {
             toast.error(`Ticket cuisine ${claimed[0].order_number || ''} (${fromApp ? 'app' : 'borne'}) non imprimé : vérifiez l'imprimante cuisine`, { duration: 15000 });
           }

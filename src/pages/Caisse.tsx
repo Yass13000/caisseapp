@@ -15,7 +15,7 @@ import {
   stripComplementFromAddress
 } from '@/lib/orderFormatter';
 import { CorrectionSheet, type DiffMethod } from '@/components/PaidOrderSheets';
-import { useBorneKitchenPrinting, kitchenAlreadyPrinted, markKitchenPrinted } from '@/lib/borneKitchenPrint';
+import { useBorneKitchenPrinting, kitchenAlreadyPrinted, markKitchenPrinted, claimTickets } from '@/lib/borneKitchenPrint';
 import {
   paymentBreakdown, paymentFieldsFor, allocateRefund, correctPaidOrder, correctionErrorMessage,
   correctBlockReason, fetchOpenSession, euros, type PayBreakdown
@@ -897,6 +897,8 @@ const Caisse = () => {
   // à l'encaissement, ni 2e ticket cuisine complet (seulement les changements) ni 2e ticket client
   // si rien n'a changé
   const loadedKitchenPrintedRef = useRef<boolean>(false);
+  // Ce qu'était la commande rouverte (type, frais) : son ticket client n'est sauté que si rien n'a changé
+  const loadedPrintRef = useRef<{ id: string; type: string | null; fee: number } | null>(null);
 
   // ── Correction d'une commande DÉJÀ PAYÉE (historique → Modifier) ──
   // Le ticket contient la commande ; « Payer » ouvre la fenêtre de correction : seul l'écart
@@ -1643,8 +1645,17 @@ const Caisse = () => {
     setLoadedOrderId(orderId);
     loadedOrderFromCaisseRef.current = isFromCaisse;
     loadedKitchenPrintedRef.current = false;
+    loadedPrintRef.current = {
+      id: String(orderId),
+      type: loadedOrderType && activeOrderTypes.includes(loadedOrderType) ? loadedOrderType : null,
+      fee: parseFloat(loadedClientInfo?.fee || loadedClientInfo?.delivery_fee) || 0,
+    };
+    // Indice pour le mode hors ligne seulement (en ligne, l'encaissement réserve les tickets lui-même).
+    // Réponse ignorée si une autre commande a été ouverte entre-temps.
     if (!isFromCaisse) {
-      kitchenAlreadyPrinted(orderId).then((done) => { loadedKitchenPrintedRef.current = done; });
+      kitchenAlreadyPrinted(orderId).then((done) => {
+        if (loadedPrintRef.current?.id === String(orderId)) loadedKitchenPrintedRef.current = done;
+      });
     }
     lastDeliveryFeeRef.current = null;
     clearCart();
@@ -1676,6 +1687,14 @@ const Caisse = () => {
       loadedLinesRef.current = built;
       customToast(`Commande #${orderId} chargée (${loadedOrderType || 'SUR PLACE'})`, "success");
     }, 150);
+  };
+
+  /** Commande rouverte encaissée telle quelle : mêmes lignes, sans remise, même type, mêmes frais */
+  const loadedUnchangedForReceipt = () => {
+    const snap = loadedPrintRef.current;
+    if (!snap || !isLoadedUnchanged() || discount) return false;
+    if (snap.type !== null && snap.type !== orderType) return false;
+    return Math.abs((Number(deliveryFee) || 0) - snap.fee) < 0.005;
   };
 
   // ── Correction d'une commande payée ──────────────────────────────────────
@@ -2283,13 +2302,15 @@ const Caisse = () => {
             openCashDrawer(true);
           }
           
+          // Hors ligne : on se fie à ce qu'on savait en ouvrant la commande
+          const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedOrderId && loadedKitchenPrintedRef.current && isLoadedUnchanged())) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt())) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
           
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-          if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
+          if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedTicketsOut))) {
             if (loadedOrderId) markKitchenPrinted(loadedOrderId);
             receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
@@ -2411,13 +2432,17 @@ const Caisse = () => {
           openCashDrawer(true);
         }
 
+        // Commande rouverte (appli, borne) : tickets déjà sortis ? Réservation en une opération,
+        // comme le suivi de commande : jamais imprimés deux fois, ni par l'impression automatique
+        const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current
+          && (await claimTickets(loadedOrderId)) === 'taken';
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-        if (isAutoPrintReceiptEnabled && !isOffered && !(loadedOrderId && loadedKitchenPrintedRef.current && isLoadedUnchanged())) {
+        if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt())) {
           receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
         }
         
         const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-        if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
+        if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedTicketsOut))) {
           if (loadedOrderId) markKitchenPrinted(loadedOrderId);
           receiptPrint.finally(() => setTimeout(async () => {
             await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
@@ -2468,13 +2493,15 @@ const Caisse = () => {
           customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine (local)` : `Encaissé (Local de secours) ${recordedTotal.toFixed(2)}€`, "success");
           if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
           
+          // Hors ligne : on se fie à ce qu'on savait en ouvrant la commande
+          const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedOrderId && loadedKitchenPrintedRef.current && isLoadedUnchanged())) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt())) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
 
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-          if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
+          if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedTicketsOut))) {
             if (loadedOrderId) markKitchenPrinted(loadedOrderId);
             receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');

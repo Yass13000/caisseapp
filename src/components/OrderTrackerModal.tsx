@@ -22,7 +22,7 @@ import {
   Bike
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { kitchenAlreadyPrinted, markKitchenPrinted } from '@/lib/borneKitchenPrint';
+import { claimTickets } from '@/lib/borneKitchenPrint';
 import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildClientReceiptPayload, buildKitchenReceiptPayload, kitchenCustomerName, stripComplementFromAddress, flattenTicketComment } from '@/lib/orderFormatter';
 import { addLoyaltyPointsThreadSafe, getActiveRestoId } from '@/lib/loyaltyPoints';
 import { mapOrderItemsForTill, extractOrderItems, orderItemName } from '@/lib/loadedOrderPricing';
@@ -521,7 +521,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         .from('orders')
         .update(updatePayload)
         .eq('id', order.id)
-        .eq('is_paid', false)
+        .not('is_paid', 'is', true)
+        .neq('status', 'Annulée')
         .select('id');
       if (error) throw error;
       if (!updated || updated.length === 0) {
@@ -603,7 +604,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       
       const isFromCaisse = isCaisseOrder(order);
       // Tickets déjà sortis à l'arrivée (commande appli…) : ni ticket client ni ticket cuisine en double
-      const ticketsOut = !isFromCaisse && await kitchenAlreadyPrinted(order.id);
+      const ticketsOut = !isFromCaisse && (await claimTickets(order.id)) === 'taken';
 
       const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
       if (isAutoPrintReceiptEnabled && !ticketsOut) {
@@ -613,7 +614,6 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
       
       if (isKitchenTicketEnabled && !isFromCaisse && !ticketsOut) {
-        markKitchenPrinted(order.id);
         setTimeout(async () => {
           await printKitchenTicket({ ...order, ...updatePayload });
         }, 500);
@@ -707,7 +707,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       const updatedOrder = { ...paymentOrder, ...updatePayload };
       const isFromCaisse = isCaisseOrder(paymentOrder);
       // Tickets déjà sortis à l'arrivée (commande appli…) : ni ticket client ni ticket cuisine en double
-      const ticketsOut = !isFromCaisse && await kitchenAlreadyPrinted(paymentOrder.id);
+      const ticketsOut = !isFromCaisse && (await claimTickets(paymentOrder.id)) === 'taken';
 
       const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
       if (isAutoPrintReceiptEnabled && !ticketsOut) {
@@ -717,7 +717,6 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
       
       if (isKitchenTicketEnabled && !isFromCaisse && !ticketsOut) {
-        markKitchenPrinted(paymentOrder.id);
         setTimeout(async () => {
           await printKitchenTicket(updatedOrder);
         }, 500);
