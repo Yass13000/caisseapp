@@ -41,9 +41,8 @@ const getSetting = (key: string, fallback: any) => {
 const typeLabel = (id: string) =>
   id === ORDER_TYPE_ID.EMPORTER ? 'EMPORTER' : id === ORDER_TYPE_ID.LIVRAISON ? 'LIVRAISON' : 'SUR PLACE';
 
-// Commandes appli : seulement celles arrivées après la mise en service (pas de rattrapage des anciennes)
-const APP_PRINT_SINCE = Date.parse('2026-12-04T14:00:00Z');
-const appWindowStart = () => Math.max(Date.now() - WINDOW_MINUTES * 60000, APP_PRINT_SINCE);
+// Rattrapage des commandes appli : seulement les 30 dernières minutes
+const appWindowStart = () => Date.now() - WINDOW_MINUTES * 60000;
 
 const isBornePending = (o: any) => o && o.kitchen_print_requested_at && !o.kitchen_printed_at && o.status !== 'Annulée';
 // « fresh » : commande annoncée en direct à sa création. Son heure vient du téléphone du client

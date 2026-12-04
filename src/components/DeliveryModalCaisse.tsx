@@ -296,7 +296,8 @@ export const DeliveryModalCaisse = ({
     setIsCreatingNew(true);
     setSelectedClientId(null);
     setPhone(dialPadValue);
-    setName('');
+    // Nom déjà noté sur le ticket (sans fiche client) : gardé, pas besoin de le retaper
+    setName(initialData?.name && !initialData?.client_id ? String(initialData.name) : '');
     setStreetNumber('');
     setStreetName('');
     setQuery('');
