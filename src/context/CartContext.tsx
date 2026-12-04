@@ -267,6 +267,18 @@ export const CartProvider = ({ children }: { children: React.ReactNode }) => {
         orderPayload.order_number = orderDetails.order_number;
       }
 
+      // Client d'un autre restaurant de la franchise : la base exige une fiche sur CE restaurant
+      // pour profile_id. Sans fiche ici, le client reste identifié par son nom et son téléphone.
+      if (orderPayload.profile_id) {
+        const { data: localProfile, error: profileErr } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('id', orderPayload.profile_id)
+          .eq('restaurant_id', activeRestoId)
+          .maybeSingle();
+        if (!profileErr && !localProfile) orderPayload.profile_id = null;
+      }
+
       // 4. Insertion Supabase
       const { data: insertedOrder, error } = await supabase
         .from('orders')

@@ -5,6 +5,27 @@ import { MapPin, Phone, User, Check, X, Loader2, Search, Users, AlertTriangle, R
 import { toast } from 'sonner';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { ClientOrderHistory } from '@/components/ClientOrderHistory';
+import { getLoyaltyScope } from '@/lib/loyaltyPoints';
+
+/**
+ * Franchise : les clients sont communs à tous les restaurants du groupe (une seule appli).
+ * Un même client peut avoir une fiche dans plusieurs restaurants : on n'en garde qu'une,
+ * celle de ce restaurant si elle existe, sinon celle du compte (restaurant principal).
+ */
+const groupRestoIds = async (restoId: string): Promise<{ ids: string[]; account: string }> => {
+  const scope = await getLoyaltyScope(restoId);
+  const ids = scope.group.length ? scope.group : [restoId];
+  return { ids, account: scope.account || restoId };
+};
+const dedupeClients = (rows: any[], restoId: string, account: string): any[] => {
+  const rank = (r: any) => (r.restaurant_id === restoId ? 0 : r.restaurant_id === account ? 1 : 2);
+  const byId = new Map<string, any>();
+  for (const r of rows) {
+    const prev = byId.get(r.id);
+    if (!prev || rank(r) < rank(prev)) byId.set(r.id, r);
+  }
+  return [...byId.values()];
+};
 
 const generateUUID = () => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -173,11 +194,13 @@ export const DeliveryModalCaisse = ({
 
       setIsLoadingClients(true);
       // Les plus récents d'abord ; au-delà, la recherche interroge la base (voir plus bas)
-      const { data: profiles } = await supabase.from('profiles').select('*').eq('restaurant_id', activeRestoId)
-        .order('created_at', { ascending: false }).limit(1000);
+      const { ids, account } = await groupRestoIds(activeRestoId);
+      const { data: profiles } = await supabase.from('profiles').select('*').in('restaurant_id', ids)
+        .order('created_at', { ascending: false }).limit(100);
       if (profiles) {
-        setClients(profiles);
-        setFilteredClients(profiles);
+        const unique = dedupeClients(profiles, activeRestoId, account);
+        setClients(unique);
+        setFilteredClients(unique);
       }
       setIsLoadingClients(false);
     };
@@ -209,7 +232,8 @@ export const DeliveryModalCaisse = ({
     const activeRestoId = getActiveRestaurantId() || localStorage.getItem('pos_restaurant_id') || RESTAURANT_ID;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      let query = supabase.from('profiles').select('*').eq('restaurant_id', activeRestoId);
+      const { ids, account } = await groupRestoIds(activeRestoId);
+      let query = supabase.from('profiles').select('*').in('restaurant_id', ids);
       query = searchMode === 'phone'
         ? query.ilike('phone', `%${term}%`)
         : query.or(`customer_name.ilike.%${term}%,address.ilike.%${term}%,address_complement.ilike.%${term}%`);
@@ -217,7 +241,7 @@ export const DeliveryModalCaisse = ({
       if (cancelled || !data?.length) return;
       setClients(prev => {
         const known = new Set(prev.map(c => c.id));
-        const extra = data.filter(c => !known.has(c.id));
+        const extra = dedupeClients(data, activeRestoId, account).filter(c => !known.has(c.id));
         return extra.length ? [...prev, ...extra] : prev;
       });
     }, 250);
@@ -456,6 +480,8 @@ export const DeliveryModalCaisse = ({
             address_complement: cleanComplement
           })
           .eq('id', selectedClientId)
+          // La fiche affichée (peut être celle d'un autre restaurant du groupe)
+          .eq('restaurant_id', clients.find(c => c.id === selectedClientId)?.restaurant_id || activeRestoId)
           .select('*')
           .single();
 
@@ -574,6 +600,7 @@ export const DeliveryModalCaisse = ({
             address_complement: cleanComplement
           })
           .eq('id', finalClientId)
+          .eq('restaurant_id', clients.find(c => c.id === finalClientId)?.restaurant_id || activeRestoId)
           .select('*')
           .single();
 
