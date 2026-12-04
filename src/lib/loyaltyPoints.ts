@@ -57,6 +57,8 @@ export const getLoyaltyScope = (restoId?: string): Promise<{ account?: string; g
         if (acc.error || grp.error) throw new Error('scope');
         const account = typeof acc.data === 'string' ? acc.data : restoId;
         const ids = Array.isArray(grp.data) ? grp.data.filter((x: any) => typeof x === 'string') : [];
+        // Revérifié toutes les 10 min : caisse ouverte toute la journée (franchise passée sur un maître)
+        setTimeout(() => scopeCache.delete(restoId), 10 * 60_000);
         return { account, group: Array.from(new Set([restoId, account, ...ids])) };
       } catch {
         // Réseau ou fonction indisponible : comportement d'un restaurant seul, nouvel essai dans 1 min
