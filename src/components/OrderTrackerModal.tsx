@@ -22,7 +22,7 @@ import {
   Bike
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { kitchenAlreadyPrinted } from '@/lib/borneKitchenPrint';
+import { kitchenAlreadyPrinted, markKitchenPrinted } from '@/lib/borneKitchenPrint';
 import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildClientReceiptPayload, buildKitchenReceiptPayload, kitchenCustomerName, stripComplementFromAddress, flattenTicketComment } from '@/lib/orderFormatter';
 import { addLoyaltyPointsThreadSafe, getActiveRestoId } from '@/lib/loyaltyPoints';
 import { mapOrderItemsForTill, extractOrderItems, orderItemName } from '@/lib/loadedOrderPricing';
@@ -611,6 +611,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       
       // Ticket cuisine déjà sorti à l'arrivée (commande appli ou borne) : pas de doublon
       if (isKitchenTicketEnabled && !isFromCaisse && !(await kitchenAlreadyPrinted(order.id))) {
+        markKitchenPrinted(order.id);
         setTimeout(async () => {
           await printKitchenTicket({ ...order, ...updatePayload });
         }, 500);
@@ -713,6 +714,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       
       // Ticket cuisine déjà sorti à l'arrivée (commande appli ou borne) : pas de doublon
       if (isKitchenTicketEnabled && !isFromCaisse && !(await kitchenAlreadyPrinted(paymentOrder.id))) {
+        markKitchenPrinted(paymentOrder.id);
         setTimeout(async () => {
           await printKitchenTicket(updatedOrder);
         }, 500);

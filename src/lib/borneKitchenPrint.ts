@@ -46,10 +46,20 @@ const APP_PRINT_SINCE = Date.parse('2026-12-04T14:00:00Z');
 const appWindowStart = () => Math.max(Date.now() - WINDOW_MINUTES * 60000, APP_PRINT_SINCE);
 
 const isBornePending = (o: any) => o && o.kitchen_print_requested_at && !o.kitchen_printed_at && o.status !== 'Annulée';
-const isAppPending = (o: any) =>
+// « fresh » : commande annoncée en direct à sa création. Son heure vient du téléphone du client
+// (parfois mal réglé) : on ne la contrôle que pour le rattrapage, jamais pour une arrivée en direct.
+const isAppPending = (o: any, fresh = false) =>
   o && isAppOrder(o) && !o.kitchen_printed_at && o.status !== 'Annulée'
-  && Date.parse(o.created_at || '') >= appWindowStart();
-const isPending = (o: any) => isBornePending(o) || isAppPending(o);
+  && (fresh || Date.parse(o.created_at || '') >= appWindowStart());
+const isPending = (o: any, fresh = false) => isBornePending(o) || isAppPending(o, fresh);
+
+/** Ticket cuisine complet imprimé à l'encaissement : noté sur la commande, la caisse ne le réimprimera pas */
+export const markKitchenPrinted = (orderId: any) => {
+  if (orderId === null || orderId === undefined || orderId === '') return;
+  supabase.from('orders').update({ kitchen_printed_at: new Date().toISOString() })
+    .eq('id', orderId).is('kitchen_printed_at', null)
+    .then(() => {}, () => {});
+};
 
 /** Ticket cuisine déjà sorti (borne ou appli) : à l'encaissement on n'en réimprime pas un complet */
 export const kitchenAlreadyPrinted = async (orderId: any): Promise<boolean> => {
@@ -154,10 +164,10 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
     const busy = new Set<string>();
     const attempts = new Map<string, { n: number; at: number }>();
 
-    const handle = async (order: any) => {
+    const handle = async (order: any, fresh = false) => {
       const key = String(order?.id ?? '');
-      if (!key || stopped || busy.has(key) || !isPending(order) || !canPrint()) return;
-      const fromApp = isAppPending(order);
+      if (!key || stopped || busy.has(key) || !isPending(order, fresh) || !canPrint()) return;
+      const fromApp = isAppPending(order, fresh);
       if (!fromApp && !isBorneKitchenPrintEnabled()) return;
       const tried = attempts.get(key);
       if (tried && tried.n >= MAX_ATTEMPTS) {
@@ -225,7 +235,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
     const channel = supabase
       .channel(`borne-kitchen-${restaurantId}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restaurantId}` },
-        (payload: any) => { handle(payload.new); })
+        (payload: any) => { handle(payload.new, true); })
       .subscribe();
 
     sweep();

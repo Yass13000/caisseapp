@@ -15,7 +15,7 @@ import {
   stripComplementFromAddress
 } from '@/lib/orderFormatter';
 import { CorrectionSheet, type DiffMethod } from '@/components/PaidOrderSheets';
-import { useBorneKitchenPrinting, kitchenAlreadyPrinted } from '@/lib/borneKitchenPrint';
+import { useBorneKitchenPrinting, kitchenAlreadyPrinted, markKitchenPrinted } from '@/lib/borneKitchenPrint';
 import {
   paymentBreakdown, paymentFieldsFor, allocateRefund, correctPaidOrder, correctionErrorMessage,
   correctBlockReason, fetchOpenSession, euros, type PayBreakdown
@@ -2289,6 +2289,7 @@ const Caisse = () => {
           
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
           if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
+            if (loadedOrderId) markKitchenPrinted(loadedOrderId);
             receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
             }, 500));
@@ -2416,6 +2417,7 @@ const Caisse = () => {
         
         const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
         if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
+          if (loadedOrderId) markKitchenPrinted(loadedOrderId);
           receiptPrint.finally(() => setTimeout(async () => {
             await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
           }, 500));
@@ -2472,6 +2474,7 @@ const Caisse = () => {
 
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
           if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
+            if (loadedOrderId) markKitchenPrinted(loadedOrderId);
             receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
             }, 500));
