@@ -893,8 +893,9 @@ const Caisse = () => {
   const loadedLinesRef = useRef<any[]>([]);
   // true = la commande rechargée a été créée sur la caisse (son bon cuisine est déjà sorti à la mise en attente)
   const loadedOrderFromCaisseRef = useRef<boolean>(true);
-  // Commande rouverte dont le ticket cuisine est déjà sorti (commande appli ou borne imprimée à
-  // l'arrivée) : à l'encaissement, pas de 2e ticket complet, seulement les changements
+  // Commande rouverte dont les tickets sont déjà sortis (commande appli imprimée à l'arrivée…) :
+  // à l'encaissement, ni 2e ticket cuisine complet (seulement les changements) ni 2e ticket client
+  // si rien n'a changé
   const loadedKitchenPrintedRef = useRef<boolean>(false);
 
   // ── Correction d'une commande DÉJÀ PAYÉE (historique → Modifier) ──
@@ -2283,7 +2284,7 @@ const Caisse = () => {
           }
           
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedOrderId && loadedKitchenPrintedRef.current && isLoadedUnchanged())) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
           
@@ -2411,7 +2412,7 @@ const Caisse = () => {
         }
 
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-        if (isAutoPrintReceiptEnabled && !isOffered) {
+        if (isAutoPrintReceiptEnabled && !isOffered && !(loadedOrderId && loadedKitchenPrintedRef.current && isLoadedUnchanged())) {
           receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
         }
         
@@ -2468,7 +2469,7 @@ const Caisse = () => {
           if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
           
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedOrderId && loadedKitchenPrintedRef.current && isLoadedUnchanged())) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
 

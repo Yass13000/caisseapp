@@ -601,16 +601,18 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       toast.success(`Commande #${order.order_number || order.id.toString().slice(0, 4)} encaissée par carte`);
       
+      const isFromCaisse = isCaisseOrder(order);
+      // Tickets déjà sortis à l'arrivée (commande appli…) : ni ticket client ni ticket cuisine en double
+      const ticketsOut = !isFromCaisse && await kitchenAlreadyPrinted(order.id);
+
       const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-      if (isAutoPrintReceiptEnabled) {
+      if (isAutoPrintReceiptEnabled && !ticketsOut) {
         await printOrder({ ...order, ...updatePayload }, false);
       }
 
-      const isFromCaisse = isCaisseOrder(order);
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
       
-      // Ticket cuisine déjà sorti à l'arrivée (commande appli ou borne) : pas de doublon
-      if (isKitchenTicketEnabled && !isFromCaisse && !(await kitchenAlreadyPrinted(order.id))) {
+      if (isKitchenTicketEnabled && !isFromCaisse && !ticketsOut) {
         markKitchenPrinted(order.id);
         setTimeout(async () => {
           await printKitchenTicket({ ...order, ...updatePayload });
@@ -703,17 +705,18 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       }
 
       const updatedOrder = { ...paymentOrder, ...updatePayload };
+      const isFromCaisse = isCaisseOrder(paymentOrder);
+      // Tickets déjà sortis à l'arrivée (commande appli…) : ni ticket client ni ticket cuisine en double
+      const ticketsOut = !isFromCaisse && await kitchenAlreadyPrinted(paymentOrder.id);
 
       const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-      if (isAutoPrintReceiptEnabled) {
+      if (isAutoPrintReceiptEnabled && !ticketsOut) {
         await printOrder(updatedOrder, false);
       }
 
-      const isFromCaisse = isCaisseOrder(paymentOrder);
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
       
-      // Ticket cuisine déjà sorti à l'arrivée (commande appli ou borne) : pas de doublon
-      if (isKitchenTicketEnabled && !isFromCaisse && !(await kitchenAlreadyPrinted(paymentOrder.id))) {
+      if (isKitchenTicketEnabled && !isFromCaisse && !ticketsOut) {
         markKitchenPrinted(paymentOrder.id);
         setTimeout(async () => {
           await printKitchenTicket(updatedOrder);
@@ -975,6 +978,13 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-widest ${typeLabel === 'LIVRAISON' ? 'bg-purple-100 text-purple-600' : typeLabel === 'EMPORTER' ? 'bg-orange-100 text-orange-600' : 'bg-green-100 text-green-600'}`}>
                                 {typeLabel}
                                 </span>
+                                {/* Tickets cuisine et caisse déjà imprimés : l'encaissement ne les ressortira pas */}
+                                {!isCaisse && order.kitchen_printed_at && (
+                                  <span className="inline-flex items-center gap-1.5 px-1.5 text-[11px] font-semibold text-gray-500">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                    Tickets sortis
+                                  </span>
+                                )}
                             </div>
                             {view === 'livraisons' && (() => {
                               const planned = plannedDeliveryPay(order);
