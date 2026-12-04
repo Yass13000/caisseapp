@@ -5,11 +5,15 @@
 // (docs/tickets-cuisine-borne.sql) ; chaque caisse allumée écoute les nouvelles commandes,
 // RÉSERVE la commande (une seule caisse y arrive, même avec plusieurs caisses) puis l'imprime.
 // Impression ratée (imprimante éteinte…) : la réservation est rendue et la caisse réessaie.
+//
+// Commandes passées sur l'APPLI CLIENT : même chemin, payées ou non (espèces au comptoir).
+// À leur arrivée, une seule caisse les réserve et imprime le ticket cuisine ET le ticket caisse,
+// avec « COMMANDE APP » en gros en haut. Rien à régler dans la base pour celles-ci.
 
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
-import { buildKitchenReceiptPayload, fetchOptionGroupMapping, kitchenCustomerName, flattenTicketComment } from '@/lib/orderFormatter';
+import { buildKitchenReceiptPayload, buildReceiptPayloadFromOrder, fetchOptionGroupMapping, kitchenCustomerName, flattenTicketComment, isAppOrder, plannedForLabel } from '@/lib/orderFormatter';
 import { extractOrderItems } from '@/lib/loadedOrderPricing';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 
@@ -37,7 +41,26 @@ const getSetting = (key: string, fallback: any) => {
 const typeLabel = (id: string) =>
   id === ORDER_TYPE_ID.EMPORTER ? 'EMPORTER' : id === ORDER_TYPE_ID.LIVRAISON ? 'LIVRAISON' : 'SUR PLACE';
 
-const isPending = (o: any) => o && o.kitchen_print_requested_at && !o.kitchen_printed_at && o.status !== 'Annulée';
+// Commandes appli : seulement celles arrivées après la mise en service (pas de rattrapage des anciennes)
+const APP_PRINT_SINCE = Date.parse('2026-12-04T14:00:00Z');
+const appWindowStart = () => Math.max(Date.now() - WINDOW_MINUTES * 60000, APP_PRINT_SINCE);
+
+const isBornePending = (o: any) => o && o.kitchen_print_requested_at && !o.kitchen_printed_at && o.status !== 'Annulée';
+const isAppPending = (o: any) =>
+  o && isAppOrder(o) && !o.kitchen_printed_at && o.status !== 'Annulée'
+  && Date.parse(o.created_at || '') >= appWindowStart();
+const isPending = (o: any) => isBornePending(o) || isAppPending(o);
+
+/** Ticket cuisine déjà sorti (borne ou appli) : à l'encaissement on n'en réimprime pas un complet */
+export const kitchenAlreadyPrinted = async (orderId: any): Promise<boolean> => {
+  if (orderId === null || orderId === undefined || orderId === '') return false;
+  try {
+    const { data } = await supabase.from('orders').select('kitchen_printed_at').eq('id', orderId).maybeSingle();
+    return !!data?.kitchen_printed_at;
+  } catch {
+    return false; // dans le doute on imprime, comme avant
+  }
+};
 
 /** Imprime le ticket cuisine d'une commande borne ; true si l'imprimante l'a accepté. */
 export const printBorneKitchenTicket = async (order: any, restaurantId: string): Promise<boolean> => {
@@ -66,6 +89,57 @@ export const printBorneKitchenTicket = async (order: any, restaurantId: string):
   }
 };
 
+/** Commande appli : ticket cuisine puis ticket caisse, « COMMANDE APP » en tête. true si la cuisine est servie. */
+export const printAppOrderTickets = async (order: any, restaurantId: string): Promise<boolean> => {
+  const api = (window as any).electronAPI;
+  if (!api?.printReceipt) return false;
+  const items = extractOrderItems(order.order_details);
+  let mapping: Record<string, string> = {};
+  try { mapping = await fetchOptionGroupMapping(items, restaurantId); } catch { /* noms d'options seulement */ }
+  const forTime = plannedForLabel(order);
+
+  // 1. Cuisine (rien si les réglages de la caisse l'ont coupée ou s'il n'y a rien à préparer)
+  if (getSetting('print_kitchen_ticket', 'true') !== 'false' && items.length > 0 && order.status !== 'Prêt') {
+    const payload = buildKitchenReceiptPayload({
+      orderNumber: order.order_number || String(order.id).slice(0, 4),
+      orderType: typeLabel(order.order_type_id),
+      items,
+      groupMapping: mapping,
+      orderDate: new Date(order.created_at || Date.now()).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+      comment: order.comment || '',
+      customer_name: kitchenCustomerName(order.customer_name),
+      banner: 'COMMANDE APP',
+      bannerSub: forTime,
+    });
+    payload.comment = flattenTicketComment(order.comment || '');
+    try {
+      const res = await api.printReceipt(payload, getSetting('imprimante_cuisine', undefined) || undefined);
+      if (!res?.success) return false;
+    } catch {
+      return false;
+    }
+  }
+
+  // 2. Caisse : ticket client (un échec ici ne réimprime pas la cuisine)
+  if (getSetting('auto_print_receipt', 'true') !== 'false') {
+    try {
+      const receipt: any = await buildReceiptPayloadFromOrder(order, mapping);
+      if (receipt) {
+        receipt.comment = flattenTicketComment(order.comment || order.notes || '');
+        receipt.customer_address_complement = order.customer_address_complement || '';
+        receipt.customer_address = order.customer_address || '';
+        receipt.customer_name = order.customer_name || '';
+        receipt.customer_phone = order.customer_phone || '';
+        receipt.topBanner = 'COMMANDE APP';
+        receipt.topBannerSub = [order.is_paid ? 'DÉJÀ PAYÉE' : 'À ENCAISSER', forTime].filter(Boolean).join('\n');
+        const res = await api.printReceipt(receipt, getSetting('imprimante_caisse', undefined) || undefined);
+        if (!res?.success) toast.error(`Ticket caisse de la commande app ${order.order_number || ''} non imprimé`, { duration: 8000 });
+      }
+    } catch { /* la cuisine est servie : pas de nouvel essai */ }
+  }
+  return true;
+};
+
 /**
  * Écoute les commandes borne payées et imprime leur ticket cuisine.
  * Caisse Windows (exe) ou Android (APK) : les deux fournissent window.electronAPI.printReceipt.
@@ -82,7 +156,9 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
 
     const handle = async (order: any) => {
       const key = String(order?.id ?? '');
-      if (!key || stopped || busy.has(key) || !isPending(order) || !isBorneKitchenPrintEnabled() || !canPrint()) return;
+      if (!key || stopped || busy.has(key) || !isPending(order) || !canPrint()) return;
+      const fromApp = isAppPending(order);
+      if (!fromApp && !isBorneKitchenPrintEnabled()) return;
       const tried = attempts.get(key);
       if (tried && tried.n >= MAX_ATTEMPTS) {
         if (Date.now() - tried.at < PAUSE_MS) return;
@@ -91,24 +167,26 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       busy.add(key);
       try {
         // Réservation : une seule caisse obtient la commande
-        const { data: claimed, error } = await supabase
+        let claim = supabase
           .from('orders')
           .update({ kitchen_printed_at: new Date().toISOString() })
           .eq('id', order.id)
           .eq('restaurant_id', restaurantId)
           .is('kitchen_printed_at', null)
-          .not('kitchen_print_requested_at', 'is', null)
-          .neq('status', 'Annulée')
-          .select('*');
+          .neq('status', 'Annulée');
+        claim = fromApp ? claim.eq('order_origin', 'app') : claim.not('kitchen_print_requested_at', 'is', null);
+        const { data: claimed, error } = await claim.select('*');
         if (error || !claimed || claimed.length === 0) return;
-        const ok = await printBorneKitchenTicket(claimed[0], restaurantId);
+        const ok = fromApp
+          ? await printAppOrderTickets(claimed[0], restaurantId)
+          : await printBorneKitchenTicket(claimed[0], restaurantId);
         if (!ok) {
           const n = (attempts.get(key)?.n || 0) + 1;
           attempts.set(key, { n, at: Date.now() });
           // Rendue : cette caisse (ou une autre) réessaiera
           await supabase.from('orders').update({ kitchen_printed_at: null }).eq('id', order.id);
           if (n >= MAX_ATTEMPTS) {
-            toast.error(`Ticket cuisine ${claimed[0].order_number || ''} (borne) non imprimé : vérifiez l'imprimante cuisine`, { duration: 15000 });
+            toast.error(`Ticket cuisine ${claimed[0].order_number || ''} (${fromApp ? 'app' : 'borne'}) non imprimé : vérifiez l'imprimante cuisine`, { duration: 15000 });
           }
         }
       } finally {
@@ -117,17 +195,31 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
     };
 
     const sweep = async () => {
-      if (stopped || !isBorneKitchenPrintEnabled() || !canPrint()) return;
-      const since = new Date(Date.now() - WINDOW_MINUTES * 60000).toISOString();
-      const { data } = await supabase
+      if (stopped || !canPrint()) return;
+      if (isBorneKitchenPrintEnabled()) {
+        const since = new Date(Date.now() - WINDOW_MINUTES * 60000).toISOString();
+        const { data } = await supabase
+          .from('orders')
+          .select('*')
+          .eq('restaurant_id', restaurantId)
+          .is('kitchen_printed_at', null)
+          .gte('kitchen_print_requested_at', since)
+          .order('kitchen_print_requested_at', { ascending: true })
+          .limit(20);
+        for (const o of data || []) await handle(o);
+      }
+      // Commandes appli pas encore imprimées (notification en direct perdue, caisse rallumée…)
+      const { data: appOrders } = await supabase
         .from('orders')
         .select('*')
         .eq('restaurant_id', restaurantId)
+        .eq('order_origin', 'app')
         .is('kitchen_printed_at', null)
-        .gte('kitchen_print_requested_at', since)
-        .order('kitchen_print_requested_at', { ascending: true })
+        .neq('status', 'Annulée')
+        .gte('created_at', new Date(appWindowStart()).toISOString())
+        .order('created_at', { ascending: true })
         .limit(20);
-      for (const o of data || []) await handle(o);
+      for (const o of appOrders || []) await handle(o);
     };
 
     const channel = supabase

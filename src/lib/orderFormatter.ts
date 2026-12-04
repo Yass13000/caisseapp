@@ -772,6 +772,9 @@ export const buildKitchenReceiptPayload = (params: {
   customer_address?: string;
   customer_address_complement?: string;
   comment?: string;
+  /** Gros bandeau au-dessus du numéro (ex. « COMMANDE APP ») */
+  banner?: string;
+  bannerSub?: string;
 }) => {
   const { 
     orderNumber, 
@@ -782,7 +785,9 @@ export const buildKitchenReceiptPayload = (params: {
     customer_name = '',
     customer_address = '',
     customer_address_complement = '',
-    comment = ''
+    comment = '',
+    banner = '',
+    bannerSub = ''
   } = params;
 
   const formattedItems = (items || []).map(item => {
@@ -821,11 +826,19 @@ export const buildKitchenReceiptPayload = (params: {
   const numberWithName = headerName
     ? `${orderNumber}<div style="font-size:15px;font-weight:900;letter-spacing:0;line-height:1.1;margin-top:1px;">${safeName}</div>`
     : orderNumber;
+  // Bandeau (ex. « COMMANDE APP ») dans la bande noire, au-dessus du numéro : passe lui aussi
+  // avec le numéro, donc imprimé tel quel par l'exe Windows actuel comme par les caisses Android.
+  const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c] as string));
+  const bannerHtml = banner
+    ? `<div style="font-size:21px;font-weight:900;letter-spacing:1px;white-space:nowrap;line-height:1.1;padding-bottom:3px;margin-bottom:3px;border-bottom:2px solid #fff;">${esc(banner)}</div>`
+      + (bannerSub ? `<div style="font-size:16px;font-weight:900;letter-spacing:1px;line-height:1.1;margin-bottom:3px;">${esc(bannerSub)}</div>` : '')
+    : '';
+  const headerNumber = bannerHtml + numberWithName;
 
   return {
     orderType: `CUISINE - ${orderType}`,
     order_number: orderNumber,
-    orderNumber: numberWithName,
+    orderNumber: headerNumber,
     orderDate: orderDate || new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
     restaurant_name: 'CUISINE',
     restaurantName: 'CUISINE',
@@ -926,4 +939,15 @@ export const buildReceiptPayloadFromOrder = async (
     groupMapping: optionGroupMapping,
     orderDate: order.created_at ? new Date(order.created_at).toLocaleString('fr-FR') : undefined
   });
+};
+/** Commande passée sur l'appli client ? */
+export const isAppOrder = (order: any) => String(order?.order_origin || '').toLowerCase() === 'app';
+
+/** Heure prévue (« POUR 20:30 ») quand la commande est pour bien plus tard que l'heure où elle a été passée */
+export const plannedForLabel = (order: any): string => {
+  const planned = order?.scheduled_time ? new Date(order.scheduled_time) : null;
+  const created = new Date(order?.created_at || Date.now());
+  if (!planned || isNaN(planned.getTime())) return '';
+  if (planned.getTime() - created.getTime() < 30 * 60000) return '';
+  return `POUR ${String(planned.getHours()).padStart(2, '0')}:${String(planned.getMinutes()).padStart(2, '0')}`;
 };

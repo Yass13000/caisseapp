@@ -15,7 +15,7 @@ import {
   stripComplementFromAddress
 } from '@/lib/orderFormatter';
 import { CorrectionSheet, type DiffMethod } from '@/components/PaidOrderSheets';
-import { useBorneKitchenPrinting } from '@/lib/borneKitchenPrint';
+import { useBorneKitchenPrinting, kitchenAlreadyPrinted } from '@/lib/borneKitchenPrint';
 import {
   paymentBreakdown, paymentFieldsFor, allocateRefund, correctPaidOrder, correctionErrorMessage,
   correctBlockReason, fetchOpenSession, euros, type PayBreakdown
@@ -893,6 +893,9 @@ const Caisse = () => {
   const loadedLinesRef = useRef<any[]>([]);
   // true = la commande rechargée a été créée sur la caisse (son bon cuisine est déjà sorti à la mise en attente)
   const loadedOrderFromCaisseRef = useRef<boolean>(true);
+  // Commande rouverte dont le ticket cuisine est déjà sorti (commande appli ou borne imprimée à
+  // l'arrivée) : à l'encaissement, pas de 2e ticket complet, seulement les changements
+  const loadedKitchenPrintedRef = useRef<boolean>(false);
 
   // ── Correction d'une commande DÉJÀ PAYÉE (historique → Modifier) ──
   // Le ticket contient la commande ; « Payer » ouvre la fenêtre de correction : seul l'écart
@@ -1638,6 +1641,10 @@ const Caisse = () => {
   const handleLoadOrderIntoCart = (items: any[], orderId: string | number, loadedOrderType?: string, loadedClientInfo?: any, isFromCaisse: boolean = true) => {
     setLoadedOrderId(orderId);
     loadedOrderFromCaisseRef.current = isFromCaisse;
+    loadedKitchenPrintedRef.current = false;
+    if (!isFromCaisse) {
+      kitchenAlreadyPrinted(orderId).then((done) => { loadedKitchenPrintedRef.current = done; });
+    }
     lastDeliveryFeeRef.current = null;
     clearCart();
     setDeliveryFee(0);
@@ -2281,7 +2288,7 @@ const Caisse = () => {
           }
           
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-          if (isKitchenTicketEnabled && (!loadedOrderId || !loadedOrderFromCaisseRef.current)) {
+          if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
             receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
             }, 500));
@@ -2408,7 +2415,7 @@ const Caisse = () => {
         }
         
         const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-        if (isKitchenTicketEnabled && (!loadedOrderId || !loadedOrderFromCaisseRef.current)) {
+        if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
           receiptPrint.finally(() => setTimeout(async () => {
             await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
           }, 500));
@@ -2464,7 +2471,7 @@ const Caisse = () => {
           }
 
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
-          if (isKitchenTicketEnabled && (!loadedOrderId || !loadedOrderFromCaisseRef.current)) {
+          if (isKitchenTicketEnabled && (!loadedOrderId || (!loadedOrderFromCaisseRef.current && !loadedKitchenPrintedRef.current))) {
             receiptPrint.finally(() => setTimeout(async () => {
               await generateAndPrintKitchenTicket(targetOrderNumber, orderType, cartState.items, optionGroupMapping, orderPayload.comment || '', orderPayload.customer_name || '');
             }, 500));

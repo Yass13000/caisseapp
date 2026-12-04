@@ -860,6 +860,11 @@ async function buildReceiptHtml(orderData, widthMm = '72') {
         </style>
       </head>
       <body>
+        ${orderData.topBanner ? `
+          <div style="background-color: #000; color: #fff; text-align: center; padding: 5px 2px; margin-bottom: 6px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+            <div style="font-size: 22px; font-weight: 900; letter-spacing: 1px; white-space: nowrap; line-height: 1.1;">${escapeHtml(String(orderData.topBanner))}</div>
+            ${orderData.topBannerSub ? `<div style="font-size: 15px; font-weight: 900; letter-spacing: 1px; margin-top: 2px; white-space: pre-line;">${escapeHtml(String(orderData.topBannerSub))}</div>` : ''}
+          </div>` : ''}
         ${logoHtml}
 
         <div class="center">
