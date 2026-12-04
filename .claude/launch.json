@@ -1,0 +1,53 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "borne-lan",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/mopiuy/Projets/Project1-main && npx vite --host 192.168.1.10 --port 8085 --strictPort"
+      ],
+      "port": 8085,
+      "url": "http://192.168.1.10:8085"
+    },
+    {
+      "name": "caisse-lan",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/mopiuy/Projets/Caisse && npx vite --host 192.168.1.10 --port 8090 --strictPort"
+      ],
+      "port": 8090,
+      "url": "http://192.168.1.10:8090"
+    },
+    {
+      "name": "pwa-lan",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/mopiuy/Projets/PWA-APP-main && VITE_RESTAURANT_ID=58e35eee-9e46-4390-ad6e-5158d2c8db9d npx vite --host 192.168.1.10 --port 8081 --strictPort"
+      ],
+      "port": 8081,
+      "url": "http://192.168.1.10:8081"
+    },
+    {
+      "name": "borne-local",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/mopiuy/Projets/Project1-main && npx vite --port 8086 --strictPort"
+      ],
+      "port": 8086
+    },
+    {
+      "name": "caisse-local",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/mopiuy/Projets/Caisse && npx vite --port 8091 --strictPort"
+      ],
+      "port": 8091
+    }
+  ]
+}
