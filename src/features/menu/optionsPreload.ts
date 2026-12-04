@@ -73,7 +73,7 @@ const loadSnapshot = async (restoId: string) => {
   const [rules, subGroups, ingredients, variants] = await Promise.all([
     fetchIn('product_option_groups', OPTION_RULES_SELECT, 'product_id', productIds),
     fetchIn('sub_option_groups', SUB_GROUPS_SELECT, 'product_id', productIds),
-    fetchIn('product_ingredients', 'product_id, global_ingredients ( id, name, image_url, is_available )', 'product_id', productIds),
+    fetchIn('product_ingredients', '*, global_ingredients ( id, name, image_url, is_available )', 'product_id', productIds),
     fetchIn('product_variants', '*', 'product_id', productIds, q => q.eq('available', true)),
   ]);
   if (!rules || !subGroups || !ingredients || !variants) return;

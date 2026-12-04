@@ -17,6 +17,36 @@ const groupRestoIds = async (restoId: string): Promise<{ ids: string[]; account:
   const ids = scope.group.length ? scope.group : [restoId];
   return { ids, account: scope.account || restoId };
 };
+/**
+ * Enregistre la fiche d'un client POUR CE restaurant. Si le client vient d'un autre restaurant du
+ * groupe (pas de fiche ici), on crée sa fiche locale au lieu de modifier son compte commun :
+ * une adresse de livraison ponctuelle ne remplace plus l'adresse de son compte dans l'appli.
+ */
+const saveClientHere = async (client: any, restoId: string, fields: Record<string, unknown>) => {
+  if (!client || client.restaurant_id === restoId) {
+    return supabase.from('profiles').update(fields)
+      .eq('id', client?.id).eq('restaurant_id', restoId).select('*').single();
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await supabase.from('profiles').insert([{
+      id: client.id,
+      restaurant_id: restoId,
+      email: client.email || '',
+      role: 'client',
+      loyalty_points: 0,
+      loyalty_code: String(Math.floor(100000 + Math.random() * 900000)),
+      blocked: client.blocked === true,
+      ...fields,
+    }]).select('*').single();
+    if (!res.error || res.error.code !== '23505') return res;
+    // Fiche locale créée entre-temps : on la met à jour
+    const upd = await supabase.from('profiles').update(fields)
+      .eq('id', client.id).eq('restaurant_id', restoId).select('*').maybeSingle();
+    if (upd.data) return { data: upd.data, error: null } as any;
+  }
+  return { data: null, error: { message: 'Fiche client non enregistrée' } } as any;
+};
+
 const dedupeClients = (rows: any[], restoId: string, account: string): any[] => {
   const rank = (r: any) => (r.restaurant_id === restoId ? 0 : r.restaurant_id === account ? 1 : 2);
   const byId = new Map<string, any>();
@@ -472,19 +502,11 @@ export const DeliveryModalCaisse = ({
 
     try {
       if (selectedClientId) {
-        const { data: updatedProfile, error } = await supabase
-          .from('profiles')
-          .update({
-            customer_name: name.trim(),
-            phone: cleanPhone,
-            address: fullAddress,
-            address_complement: cleanComplement
-          })
-          .eq('id', selectedClientId)
-          // La fiche affichée (peut être celle d'un autre restaurant du groupe)
-          .eq('restaurant_id', clients.find(c => c.id === selectedClientId)?.restaurant_id || activeRestoId)
-          .select('*')
-          .single();
+        const { data: updatedProfile, error } = await saveClientHere(
+          clients.find(c => c.id === selectedClientId) || { id: selectedClientId, restaurant_id: activeRestoId },
+          activeRestoId,
+          { customer_name: name.trim(), phone: cleanPhone, address: fullAddress, address_complement: cleanComplement },
+        );
 
         if (error) {
           console.error("Erreur Supabase Update:", error);
@@ -592,18 +614,11 @@ export const DeliveryModalCaisse = ({
       }
     } else {
       try {
-        const { data: updatedProfile, error } = await supabase
-          .from('profiles')
-          .update({
-            customer_name: name.trim(),
-            phone: cleanPhone,
-            address: fullAddress,
-            address_complement: cleanComplement
-          })
-          .eq('id', finalClientId)
-          .eq('restaurant_id', clients.find(c => c.id === finalClientId)?.restaurant_id || activeRestoId)
-          .select('*')
-          .single();
+        const { data: updatedProfile, error } = await saveClientHere(
+          clients.find(c => c.id === finalClientId) || { id: finalClientId, restaurant_id: activeRestoId },
+          activeRestoId,
+          { customer_name: name.trim(), phone: cleanPhone, address: fullAddress, address_complement: cleanComplement },
+        );
 
         if (error) {
           console.error("Erreur Supabase Update à la validation:", error);

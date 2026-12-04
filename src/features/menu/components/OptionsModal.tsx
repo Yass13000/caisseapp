@@ -417,7 +417,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             .or(`product_id.eq.${realProductId},and(restaurant_id.eq.${activeRestoId},import_product_id.not.is.null)`),
           realProductId ? supabase
             .from('product_ingredients')
-            .select(`global_ingredients ( id, name, image_url, is_available )`)
+            .select(`*, global_ingredients ( id, name, image_url, is_available )`)
             .eq('product_id', realProductId) : Promise.resolve({ data: [] })
         ]);
 
@@ -586,7 +586,9 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             if (sgOpt) subGroupsData = [...subGroupsData, ...sgOpt];
         }
 
+        // Rupture globale OU propre à ce restaurant (product_ingredients.is_available)
         const validIngredients = (ingRes.data || [])
+          .filter((row: any) => row.is_available !== false)
           .map((row: any) => row.global_ingredients)
           .filter((ing: any) => ing && ing.is_available !== false);
 
