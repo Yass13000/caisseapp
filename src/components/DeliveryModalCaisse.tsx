@@ -172,7 +172,9 @@ export const DeliveryModalCaisse = ({
       }
 
       setIsLoadingClients(true);
-      const { data: profiles } = await supabase.from('profiles').select('*').eq('restaurant_id', activeRestoId);
+      // Les plus récents d'abord ; au-delà, la recherche interroge la base (voir plus bas)
+      const { data: profiles } = await supabase.from('profiles').select('*').eq('restaurant_id', activeRestoId)
+        .order('created_at', { ascending: false }).limit(1000);
       if (profiles) {
         setClients(profiles);
         setFilteredClients(profiles);
@@ -198,6 +200,29 @@ export const DeliveryModalCaisse = ({
       }
     }
   }, [initialData]);
+
+  // Recherche dans la base : un magasin peut avoir bien plus de fiches que la liste chargée
+  useEffect(() => {
+    const raw = searchMode === 'phone' ? dialPadValue.replace(/\s+/g, '') : textSearch.trim();
+    const term = raw.replace(/[,()*%"\\]/g, ' ').trim();
+    if (term.length < 3) return;
+    const activeRestoId = getActiveRestaurantId() || localStorage.getItem('pos_restaurant_id') || RESTAURANT_ID;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      let query = supabase.from('profiles').select('*').eq('restaurant_id', activeRestoId);
+      query = searchMode === 'phone'
+        ? query.ilike('phone', `%${term}%`)
+        : query.or(`customer_name.ilike.%${term}%,address.ilike.%${term}%,address_complement.ilike.%${term}%`);
+      const { data } = await query.order('created_at', { ascending: false }).limit(50);
+      if (cancelled || !data?.length) return;
+      setClients(prev => {
+        const known = new Set(prev.map(c => c.id));
+        const extra = data.filter(c => !known.has(c.id));
+        return extra.length ? [...prev, ...extra] : prev;
+      });
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [dialPadValue, textSearch, searchMode]);
 
   // Filtrage en temps réel
   useEffect(() => {
