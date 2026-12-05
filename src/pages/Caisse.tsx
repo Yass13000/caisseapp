@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
+import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { useCart } from '@/context/CartContext';
 import { toast } from 'sonner';
 import { 
@@ -1054,10 +1055,7 @@ const Caisse = () => {
     // Rafale de changements (cuisine, impression, encaissement) : un seul recomptage toutes les 2 s au plus
     const scheduleRefresh = () => { clearTimeout(timer); timer = setTimeout(refresh, 2000); };
     refresh();
-    const channel = supabase
-      .channel('caisse_pending_payment_count')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restoId}` }, scheduleRefresh)
-      .subscribe();
+    const stopLive = subscribeOrders(restoId, scheduleRefresh);
     // Retour sur la caisse (veille, autre fenêtre) : on se remet à jour
     const onVisible = () => { if (document.visibilityState === 'visible') scheduleRefresh(); };
     document.addEventListener('visibilitychange', onVisible);
@@ -1065,7 +1063,7 @@ const Caisse = () => {
       cancelled = true;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
-      supabase.removeChannel(channel);
+      stopLive();
     };
   }, []);
   const activeDeliveryFee = orderType === 'LIVRAISON' ? (parseFloat(deliveryFee) || 0) : 0;

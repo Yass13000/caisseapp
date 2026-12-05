@@ -30,6 +30,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
+import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildKitchenReceiptPayload, kitchenCustomerName, flattenTicketComment } from '@/lib/orderFormatter';
 import { DeliveryDispatchModal } from '@/components/DeliveryDispatchModal';
 import { toast } from 'sonner';
@@ -477,26 +478,25 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
     const onVisible = () => { if (document.visibilityState === 'visible') scheduleReload(); };
     document.addEventListener('visibilitychange', onVisible);
 
-    const channel = supabase
-      .channel(`dashboard_orders_sync_${restoId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restoId}` }, applyChange)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restoId}` }, applyChange)
-      // Supabase ne filtre pas les suppressions : on les écoute à part, et on ne recharge
-      // que si la commande supprimée était affichée ici
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'orders' }, (payload: any) => {
-        const deletedId = payload?.old?.id;
+    const stopLive = subscribeOrders(restoId, (c) => {
+      if (c.eventType === 'RESYNC') { scheduleReload(); return; }
+      if (c.eventType === 'DELETE') {
+        // On ne retire que si la commande supprimée était affichée ici
+        const deletedId = c.old?.id;
         if (deletedId == null) return;
         setOrders(prev => prev.some(o => String(o.id) === String(deletedId))
           ? prev.filter(o => String(o.id) !== String(deletedId))
           : prev);
-      })
-      .subscribe();
+        return;
+      }
+      applyChange(c);
+    });
 
     return () => { 
       if (reloadTimer) clearTimeout(reloadTimer);
       window.clearInterval(safety);
       document.removeEventListener('visibilitychange', onVisible);
-      supabase.removeChannel(channel); 
+      stopLive();
     };
   }, []);
 

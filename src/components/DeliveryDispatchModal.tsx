@@ -5,6 +5,7 @@ import {
   Phone, Printer, Layers, CheckSquare, Square, Coins, X, History, Navigation, Undo2, Check, Users, Delete
 } from 'lucide-react';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
+import { subscribeOrders } from '@/lib/ordersLive';
 import { toast } from 'sonner';
 import { scheduledMs } from '@/lib/orderGuards';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
@@ -443,9 +444,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
-        table: 'orders',
+        table: 'driver_shifts',
         filter: `restaurant_id=eq.${activeRestoId}`
-      }, (payload) => {
+      }, () => {
+        loadInitialData();
+      })
+      .subscribe();
+
+    // Commandes : abonnement partagé de l'appareil (diffusion ou direct)
+    const stopLive = subscribeOrders(activeRestoId, (payload) => {
+      if (payload.eventType === 'RESYNC') { loadInitialData(); return; }
         const newOrder = payload.new as any;
         const oldOrder = payload.old as any;
 
@@ -465,18 +473,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         } else if (payload.eventType === 'DELETE') {
           setOrders(prev => prev.filter(o => String(o.id) !== String(oldOrder.id)));
         }
-      })
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'driver_shifts',
-        filter: `restaurant_id=eq.${activeRestoId}`
-      }, () => {
-        loadInitialData();
-      })
-      .subscribe();
+      });
 
     return () => {
+      stopLive();
       supabase.removeChannel(channel);
     };
   }, [activeRestoId, loadInitialData, mergeDriversAndLocations]);

@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
+import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { 
   Calendar, 
   Clock, 
@@ -347,26 +348,14 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
     // Rafale d'événements → un seul rechargement
     let reloadTimer: ReturnType<typeof setTimeout> | null = null;
-    const channel = supabase
-      .channel('tracker_orders_realtime_channel')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'orders',
-          ...(activeRestoId ? { filter: `restaurant_id=eq.${activeRestoId}` } : {})
-        },
-        () => {
-          if (reloadTimer) clearTimeout(reloadTimer);
-          reloadTimer = setTimeout(() => { reloadTimer = null; fetchPendingOrders(true); }, 600);
-        }
-      )
-      .subscribe();
+    const stopLive = subscribeOrders(activeRestoId, () => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => { reloadTimer = null; fetchPendingOrders(true); }, 600);
+    });
 
     return () => {
       if (reloadTimer) clearTimeout(reloadTimer);
-      supabase.removeChannel(channel);
+      stopLive();
     };
   }, []);
 

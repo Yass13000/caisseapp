@@ -13,6 +13,7 @@
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
+import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { buildKitchenReceiptPayload, buildReceiptPayloadFromOrder, fetchOptionGroupMapping, kitchenCustomerName, flattenTicketComment, isAppOrder, plannedForLabel } from '@/lib/orderFormatter';
 import { extractOrderItems } from '@/lib/loadedOrderPricing';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
@@ -290,8 +291,8 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       }
     };
 
-    let live = false;
     let lastSweep = 0;
+    const live = () => ordersLiveConnected(restaurantId);
     const sweep = async () => {
       if (stopped || !canPrint()) return;
       lastSweep = Date.now();
@@ -322,20 +323,15 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       for (const o of appOrders || []) await handle(o);
     };
 
-    const channel = supabase
-      .channel(`borne-kitchen-${restaurantId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restaurantId}` },
-        (payload: any) => { handle(payload.new, true); })
-      .subscribe((status: string) => {
-        const wasLive = live;
-        live = status === 'SUBSCRIBED';
-        // Direct rétabli après une coupure : on rattrape tout de suite ce qui a pu passer
-        if (live && !wasLive && lastSweep > 0) sweep();
-      });
+    const stopLive = subscribeOrders(restaurantId, (c) => {
+      if (c.eventType === 'INSERT') handle(c.new, true);
+      // Direct rétabli après une coupure ou bascule : on rattrape tout de suite ce qui a pu passer
+      else if (c.eventType === 'RESYNC' && lastSweep > 0) sweep();
+    });
 
     const periodic = () => {
       const retrying = Array.from(attempts.values()).some(a => Date.now() - a.at < 10 * 60000);
-      if (live && !retrying && Date.now() - lastSweep < LIVE_SWEEP_MS) return;
+      if (live() && !retrying && Date.now() - lastSweep < LIVE_SWEEP_MS) return;
       sweep();
     };
     sweep();
@@ -346,7 +342,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       stopped = true;
       clearInterval(timer);
       window.removeEventListener('borne_kitchen_setting_changed', onSetting);
-      supabase.removeChannel(channel);
+      stopLive();
     };
   }, [restaurantId, active]);
 };
