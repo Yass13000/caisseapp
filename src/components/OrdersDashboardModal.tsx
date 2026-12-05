@@ -323,6 +323,9 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
     return 'bg-red-600 text-white animate-pulse';
   };
 
+  // Début de la période affichée (ouverture de caisse) : sert à trier les changements reçus en direct
+  const startTimeRef = useRef<string | null>(null);
+
   const loadOrders = async () => {
     try {
       const activeRestoId = (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null) 
@@ -345,6 +348,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
 
       let startTime = activeSession?.opened_at;
 
+
       if (!startTime) {
         const { data: lastSession } = await supabase
           .from('cash_sessions')
@@ -356,6 +360,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
 
         startTime = lastSession?.opened_at || new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
       }
+      startTimeRef.current = startTime;
 
       const { data, error } = await supabase
         .from('orders')
@@ -402,6 +407,12 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
     loadKdsStatus();
   }, []);
 
+  // Noms des options : recalculés seulement quand le contenu des commandes change
+  // (pas à chaque changement de statut, qui arrive en continu pendant le service)
+  const itemsKey = useMemo(() => orders.map(o => {
+    const d: any = (o as any).order_details;
+    return `${o.id}:${typeof d === 'string' ? d.length : Array.isArray(d) ? d.length + ':' + JSON.stringify(d).length : 0}`;
+  }).join(','), [orders]);
   useEffect(() => {
     const loadMapping = async () => {
       if (orders.length === 0) return;
@@ -416,7 +427,8 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
     };
 
     loadMapping();
-  }, [orders]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemsKey]);
 
   useEffect(() => {
     loadOrders();
@@ -434,9 +446,41 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
       reloadTimer = setTimeout(() => { reloadTimer = null; loadOrders(); }, 600);
     };
 
+    // Changement reçu en direct : appliqué tel quel, sans tout recharger (chaque rechargement relisait
+    // toutes les commandes de la session, des milliers de fois par soir et par écran)
+    const applyChange = (payload: any) => {
+      const rec = payload?.new;
+      if (!rec || rec.id == null || !rec.created_at) { scheduleReload(); return; }
+      const start = startTimeRef.current;
+      if (!start) { scheduleReload(); return; }
+      if (Date.parse(rec.created_at) < Date.parse(start)) return;
+      setOrders(prev => {
+        const i = prev.findIndex(o => String(o.id) === String(rec.id));
+        if (i >= 0) {
+          // Colonnes non transmises (contenu volumineux inchangé) : on garde la valeur connue
+          const patch: any = {};
+          Object.keys(rec).forEach(k => {
+            const v = rec[k];
+            if (v === undefined || (typeof v === 'string' && v.includes('unchanged_toast'))) return;
+            patch[k] = v;
+          });
+          const next = prev.slice();
+          next[i] = { ...prev[i], ...patch };
+          return next;
+        }
+        return [rec as Order, ...prev].sort((a: any, b: any) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      });
+    };
+
+    // Filet de sécurité : rechargement complet toutes les 2 minutes et au retour de veille
+    const safety = window.setInterval(() => { if (document.visibilityState === 'visible') loadOrders(); }, 2 * 60000);
+    const onVisible = () => { if (document.visibilityState === 'visible') scheduleReload(); };
+    document.addEventListener('visibilitychange', onVisible);
+
     const channel = supabase
       .channel(`dashboard_orders_sync_${restoId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restoId}` }, scheduleReload)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restoId}` }, applyChange)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restoId}` }, applyChange)
       // Supabase ne filtre pas les suppressions : on les écoute à part, et on ne recharge
       // que si la commande supprimée était affichée ici
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'orders' }, (payload: any) => {
@@ -450,6 +494,8 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
 
     return () => { 
       if (reloadTimer) clearTimeout(reloadTimer);
+      window.clearInterval(safety);
+      document.removeEventListener('visibilitychange', onVisible);
       supabase.removeChannel(channel); 
     };
   }, []);

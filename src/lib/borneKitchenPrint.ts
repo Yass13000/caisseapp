@@ -31,6 +31,9 @@ const WINDOW_MINUTES = 30;   // commandes plus anciennes : jamais imprimées en 
 // Filet de sécurité si une notification en direct est perdue (le direct reste le chemin normal).
 // 60 s et non 20 s : ces relectures de chaque caisse pesaient lourd sur la base pendant le service.
 const POLL_MS = 60000;
+// Direct en bonne santé et aucune impression à réessayer : la relecture de secours n'a lieu
+// que toutes les 5 minutes (chaque nouvelle commande arrive déjà par le direct)
+const LIVE_SWEEP_MS = 5 * 60000;
 const MAX_ATTEMPTS = 3;
 const PAUSE_MS = 120000;     // après 3 échecs : nouvel essai 2 minutes plus tard (imprimante rallumée)
 const KITCHEN_OFF_WAIT_MS = 30000; // caisse au bon cuisine coupé : laisse d'abord sa chance à une caisse qui l'imprime
@@ -287,8 +290,11 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       }
     };
 
+    let live = false;
+    let lastSweep = 0;
     const sweep = async () => {
       if (stopped || !canPrint()) return;
+      lastSweep = Date.now();
       if (isBorneKitchenPrintEnabled()) {
         const since = new Date(Date.now() - WINDOW_MINUTES * 60000).toISOString();
         const { data } = await supabase
@@ -320,10 +326,20 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       .channel(`borne-kitchen-${restaurantId}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restaurantId}` },
         (payload: any) => { handle(payload.new, true); })
-      .subscribe();
+      .subscribe((status: string) => {
+        const wasLive = live;
+        live = status === 'SUBSCRIBED';
+        // Direct rétabli après une coupure : on rattrape tout de suite ce qui a pu passer
+        if (live && !wasLive && lastSweep > 0) sweep();
+      });
 
+    const periodic = () => {
+      const retrying = Array.from(attempts.values()).some(a => Date.now() - a.at < 10 * 60000);
+      if (live && !retrying && Date.now() - lastSweep < LIVE_SWEEP_MS) return;
+      sweep();
+    };
     sweep();
-    const timer = setInterval(sweep, POLL_MS);
+    const timer = setInterval(periodic, POLL_MS);
     const onSetting = () => sweep();
     window.addEventListener('borne_kitchen_setting_changed', onSetting);
     return () => {
