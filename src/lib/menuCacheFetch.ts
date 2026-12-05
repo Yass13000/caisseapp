@@ -26,6 +26,10 @@ let relayPausedUntil = 0;
 /** À appeler quand on veut le menu tout frais sur cet appareil (ex. après un réglage) */
 export const menuChangedHere = () => { lastMenuWrite = Date.now(); };
 
+// Prévenu après chaque modification du menu réussie depuis cet appareil (signal aux autres appareils)
+let onMenuWrite: ((table: string) => void) | null = null;
+export const setMenuWriteListener = (fn: ((table: string) => void) | null) => { onMenuWrite = fn; };
+
 export const menuCacheFetch = (
   o: { supabaseUrl: string; anonKey: string },
   next: typeof fetch,
@@ -39,9 +43,11 @@ export const menuCacheFetch = (
 
     const method = String(init.method || (typeof input !== 'string' && !(input instanceof URL) ? (input as Request).method : 'GET')).toUpperCase();
     if (method !== 'GET') {
-      // Modification du menu depuis cet appareil : il relit en direct un moment
+      // Modification du menu depuis cet appareil : il relit en direct un moment, et prévient les autres
       lastMenuWrite = Date.now();
-      return next(input, init);
+      const res = await next(input, init);
+      if (res.ok && method !== 'HEAD') { try { onMenuWrite?.(table); } catch { /* sans effet sur la modification */ } }
+      return res;
     }
 
     const h = new Headers(init.headers);

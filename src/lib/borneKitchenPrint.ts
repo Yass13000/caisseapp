@@ -13,6 +13,7 @@
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
+import { onSignal, sendSignal } from '@/lib/signals';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { buildKitchenReceiptPayload, buildReceiptPayloadFromOrder, fetchOptionGroupMapping, kitchenCustomerName, flattenTicketComment, isAppOrder, plannedForLabel } from '@/lib/orderFormatter';
 import { extractOrderItems } from '@/lib/loadedOrderPricing';
@@ -282,6 +283,8 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
           const release = () => supabase.from('orders').update({ kitchen_printed_at: null }).eq('id', order.id);
           const { error: relErr } = await release();
           if (relErr) await release();
+          // Les autres caisses du restaurant essaient tout de suite (elles ont peut-être une imprimante qui marche)
+          sendSignal('impression');
           if (n >= MAX_ATTEMPTS) {
             toast.error(`Ticket cuisine ${claimed[0].order_number || ''} (${fromApp ? 'app' : 'borne'}) non imprimé : vérifiez l'imprimante cuisine`, { duration: 15000 });
           }
@@ -329,6 +332,13 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       else if (c.eventType === 'RESYNC' && lastSweep > 0) sweep();
     });
 
+    // Impression ratée sur une autre caisse : celle-ci relit tout de suite les commandes en attente
+    let signalTimer: ReturnType<typeof setTimeout> | null = null;
+    const stopSignal = onSignal((kind) => {
+      if (kind !== 'impression' || signalTimer) return;
+      signalTimer = setTimeout(() => { signalTimer = null; void sweep(); }, 1500);
+    });
+
     const periodic = () => {
       const retrying = Array.from(attempts.values()).some(a => Date.now() - a.at < 10 * 60000);
       if (live() && !retrying && Date.now() - lastSweep < LIVE_SWEEP_MS) return;
@@ -343,6 +353,8 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       clearInterval(timer);
       window.removeEventListener('borne_kitchen_setting_changed', onSetting);
       stopLive();
+      stopSignal();
+      if (signalTimer) clearTimeout(signalTimer);
     };
   }, [restaurantId, active]);
 };

@@ -5,6 +5,7 @@ import {
   Phone, Printer, Layers, CheckSquare, Square, Coins, X, History, Navigation, Undo2, Check, Users, Delete
 } from 'lucide-react';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
+import { onSignal, sendSignal } from '@/lib/signals';
 import { subscribeOrders } from '@/lib/ordersLive';
 import { toast } from 'sonner';
 import { scheduledMs } from '@/lib/orderGuards';
@@ -376,7 +377,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   // filet de sécurité si le temps réel décroche (avant : 15 requêtes/min en continu)
   useEffect(() => {
     if (!activeRestoId) return;
-    const poll = setInterval(async () => {
+    const refreshDrivers = async () => {
       const { data } = await supabase
         .from('driver_locations')
         .select('*')
@@ -406,9 +407,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           } : d;
         }));
       }
-    }, 30000);
+    };
+    const poll = setInterval(refreshDrivers, 30000);
+    // Un livreur ou une sacoche a changé ailleurs (autre caisse, appli livreur) : relu tout de suite
+    let signalTimer: ReturnType<typeof setTimeout> | null = null;
+    const stopSignal = onSignal((kind) => {
+      if (kind !== 'livreurs' || signalTimer) return;
+      signalTimer = setTimeout(() => { signalTimer = null; void refreshDrivers(); }, 800);
+    });
 
-    return () => clearInterval(poll);
+    return () => { clearInterval(poll); if (signalTimer) clearTimeout(signalTimer); stopSignal(); };
   }, [activeRestoId, mergeDriversAndLocations]);
 
   // ── TEMPS RÉEL ──
@@ -758,6 +766,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       toast.error('Échec, réessayez');
       return;
     }
+    sendSignal('livreurs');
     toast.success(`Sacoche ${money(newFloat)}`);
   };
 
@@ -843,6 +852,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
       setOrders(prev => prev.map(o => deliveredIds.includes(o.id) ? { ...o, is_settled: true, settled_at: nowIso } : o));
       setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, is_driver_online: false, cash_float: 0 } : d));
+      sendSignal('livreurs');
 
       printDriverTicket({
         title: 'CLÔTURE LIVREUR',

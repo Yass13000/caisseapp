@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
+import { startSignals, onSignal } from '@/lib/signals';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { useCart } from '@/context/CartContext';
 import { toast } from 'sonner';
@@ -1071,6 +1072,27 @@ const Caisse = () => {
 
   // Tickets cuisine des commandes payées à la borne (même caisse verrouillée)
   useBorneKitchenPrinting(posRestoId, isOnline);
+
+  // Signaux du restaurant : menu modifié ailleurs (admin, autre caisse) → menu relu tout de suite,
+  // au plus une fois toutes les 20 s même si les modifications s'enchaînent
+  useEffect(() => {
+    if (!posRestoId) return;
+    startSignals(posRestoId);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastReload = 0;
+    const stop = onSignal((kind) => {
+      if (kind !== 'menu' || timer) return;
+      const wait = Math.max(1500, 20000 - (Date.now() - lastReload));
+      timer = setTimeout(() => {
+        timer = null;
+        lastReload = Date.now();
+        const resto = getActiveRestaurantId() || posRestoId;
+        if (resto) void loadMenuData(resto);
+      }, wait);
+    });
+    return () => { if (timer) clearTimeout(timer); stop(); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posRestoId]);
 
   const correctionActive = !!correction && loadedOrderId != null && String(loadedOrderId) === String(correction.order.id);
   const correctionActiveRef = useRef(false);
