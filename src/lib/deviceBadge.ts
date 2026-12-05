@@ -80,7 +80,12 @@ const refresh = async (): Promise<void> => {
   } catch { /* on réessaiera, sans rien bloquer */ }
 };
 
+// Magasin changé (appareil réappairé) : le badge du nouveau magasin est demandé tout de suite
+let lastResto: string | null | undefined;
 const tick = (): void => {
+  const resto = options?.restaurantId();
+  if (resto && lastResto !== undefined && resto !== lastResto) nextTry = 0;
+  lastResto = resto;
   if (running || Date.now() < nextTry) return;
   running = refresh().finally(() => { running = null; });
 };
