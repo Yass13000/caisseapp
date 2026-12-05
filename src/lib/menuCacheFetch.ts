@@ -13,7 +13,7 @@ const RELAY = 'https://borne1313.vercel.app/api/menu-cache';
 const MENU_TABLES = new Set([
   'product', 'categories', 'sub_option_groups', 'sub_option_choices', 'option_groups', 'options',
   'option_group_links', 'product_option_groups', 'product_ingredients', 'global_ingredients',
-  'product_variants', 'restaurant_icons', 'restaurant_images', 'upsell_rules',
+  'product_variants', 'restaurant_icons', 'restaurant_images', 'upsell_rules', 'subcategories', 'opening_hours',
 ]);
 
 const FRESH_AFTER_WRITE_MS = 2 * 60000;

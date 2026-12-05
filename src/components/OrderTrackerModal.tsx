@@ -236,6 +236,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   filterDateRef.current = filterDate;
   sortOrderRef.current = sortOrder;
 
+  const sessionOpenCacheRef = useRef<{ restoId: string; at: number; openedAt: string | null } | null>(null);
+
   // Récupération de la session active de caisse
   const resolveActiveSessionId = async (restoId: string): Promise<string | null> => {
     const local = localStorage.getItem('pos_session_id');
@@ -279,10 +281,15 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       let startOfDay = startOfDayLocal.toISOString();
       // Aujourd'hui : un service qui passe minuit garde ses commandes à encaisser
       if (currentDate === getLocalToday()) {
-        const { data: openSession } = await supabase.from('cash_sessions').select('opened_at')
-          .eq('restaurant_id', activeRestoId).eq('status', 'OPEN').is('closed_at', null)
-          .order('opened_at', { ascending: false }).limit(1).maybeSingle();
-        startOfDay = pendingSince((openSession as any)?.opened_at);
+        // Heure d'ouverture de la caisse gardée 5 min : relue à chaque changement de commande sinon
+        const c = sessionOpenCacheRef.current;
+        if (!c || c.restoId !== activeRestoId || Date.now() - c.at > 5 * 60000) {
+          const { data: openSession, error: sessionErr } = await supabase.from('cash_sessions').select('opened_at')
+            .eq('restaurant_id', activeRestoId).eq('status', 'OPEN').is('closed_at', null)
+            .order('opened_at', { ascending: false }).limit(1).maybeSingle();
+          if (!sessionErr) sessionOpenCacheRef.current = { restoId: activeRestoId, at: Date.now(), openedAt: (openSession as any)?.opened_at ?? null };
+        }
+        startOfDay = pendingSince(sessionOpenCacheRef.current?.openedAt);
       }
       const endOfDay = endOfDayLocal.toISOString();
 
