@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Bike, MapPin, CheckCircle2, RefreshCw, Send, Banknote, AlertTriangle, Clock, Compass,
-  Phone, Printer, Layers, CheckSquare, Square, Coins, X, History, Navigation, Undo2, Check, Users
+  Phone, Printer, Layers, CheckSquare, Square, Coins, X, History, Navigation, Undo2, Check, Users, Delete
 } from 'lucide-react';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
@@ -190,7 +190,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [selectedDriverIdForSettlement, setSelectedDriverIdForSettlement] = useState<string | null>(null);
   const [activeDriverIdForMap, setActiveDriverIdForMap] = useState<string | null>(null);
   const [driverForCashReload, setDriverForCashReload] = useState<DriverProfile | null>(null);
-  const [reloadAmount, setReloadAmount] = useState<number>(20);
+  // Sacoche : « Ajouter » de la monnaie, ou « Corriger » le total si le caissier s'est trompé
+  const [reloadMode, setReloadMode] = useState<'add' | 'set'>('add');
+  const [reloadInput, setReloadInput] = useState<string>('20');
 
   const [selectedOrderIdsForBatch, setSelectedOrderIdsForBatch] = useState<(string | number)[]>([]);
   const [showBatchAssignModal, setShowBatchAssignModal] = useState<boolean>(false);
@@ -703,9 +705,30 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       : [...prev, ...zoneIds.filter(id => !prev.includes(id))]);
   };
 
-  const handleUpdateCashFloat = async (driver: DriverProfile, amt: number) => {
+  const openCashReload = (driver: DriverProfile) => {
+    setReloadMode('add');
+    setReloadInput('');
+    setDriverForCashReload(driver);
+  };
+
+  /** Montant tapé au pavé : « 12,5 » → 12.5 (NaN si vide) */
+  const reloadValue = Math.round((parseFloat(reloadInput.replace(',', '.')) || 0) * 100) / 100;
+  const pressReloadKey = (key: string) => {
+    setReloadInput(prev => {
+      if (key === 'del') return prev.slice(0, -1);
+      if (key === ',') return prev.includes(',') ? prev : (prev || '0') + ',';
+      const next = prev === '0' ? key : prev + key;
+      const [whole, dec = ''] = next.split(',');
+      if (whole.length > 4 || dec.length > 2) return prev;
+      return next;
+    });
+  };
+
+  const handleUpdateCashFloat = async (driver: DriverProfile, amt: number, mode: 'add' | 'set' = 'add') => {
     const before = Number(driver.cash_float || 0);
-    const newFloat = Math.max(0, before + amt);
+    const newFloat = Math.round(Math.max(0, mode === 'set' ? amt : before + amt) * 100) / 100;
+    if (mode === 'add' && amt <= 0) return;
+    if (mode === 'set' && newFloat === before) { setDriverForCashReload(null); return; }
     setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: newFloat } : d));
     setDriverForCashReload(null);
     const { error } = await supabase.from('profiles').update({ cash_float: newFloat }).eq('id', driver.id);
@@ -1208,8 +1231,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                             <Navigation className="w-3.5 h-3.5 text-blue-400" />
                           </a>
                         )}
-                        <button onClick={() => setDriverForCashReload(targetedMapDriver)} className="h-8 px-2.5 bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 active:scale-95">
-                          <Coins className="w-3.5 h-3.5" /> Monnaie
+                        <button onClick={() => openCashReload(targetedMapDriver)} className="h-8 px-2.5 bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 active:scale-95">
+                          <Coins className="w-3.5 h-3.5" /> Sacoche
                         </button>
                       </div>
                     </div>
@@ -1297,8 +1320,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                 <>
                   <div className="flex justify-between items-center px-3 h-11 bg-slate-800 border-b border-slate-700 shrink-0">
                     <span className="text-base font-black text-white truncate">{selectedDriverForSettlement.customer_name || selectedDriverForSettlement.email}</span>
-                    <button onClick={() => setDriverForCashReload(selectedDriverForSettlement)} className="h-8 px-2.5 bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 active:scale-95">
-                      <Coins className="w-3.5 h-3.5" /> Monnaie
+                    <button onClick={() => openCashReload(selectedDriverForSettlement)} className="h-8 px-2.5 bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 active:scale-95">
+                      <Coins className="w-3.5 h-3.5" /> Sacoche
                     </button>
                   </div>
 
@@ -1443,16 +1466,44 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               <button onClick={() => setDriverForCashReload(null)}><X className="w-5 h-5" /></button>
             </div>
             <div className="p-3 space-y-3">
-              <div className="text-center text-xs font-black text-slate-400 tabular-nums">Sacoche actuelle {money(Number(driverForCashReload.cash_float || 0))}</div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {[10, 20, 30, 50].map(amt => (
-                  <button key={amt} onClick={() => setReloadAmount(amt)} className={`h-12 font-black text-sm border-2 ${reloadAmount === amt ? 'bg-amber-500 border-amber-500 text-slate-950' : 'bg-slate-800 text-white border-slate-700'}`}>
-                    +{amt}
+              <div className="grid grid-cols-2 gap-1.5">
+                {([['add', 'Ajouter'], ['set', 'Corriger']] as const).map(([mode, label]) => (
+                  <button key={mode} onClick={() => { setReloadMode(mode); setReloadInput(mode === 'set' ? String(Number(driverForCashReload.cash_float || 0)).replace('.', ',') : ''); }}
+                    className={`h-10 font-black text-xs uppercase border-2 ${reloadMode === mode ? 'bg-amber-500 border-amber-500 text-slate-950' : 'bg-slate-800 text-white border-slate-700'}`}>
+                    {label}
                   </button>
                 ))}
               </div>
-              <button onClick={() => handleUpdateCashFloat(driverForCashReload, reloadAmount)} className="w-full h-12 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm uppercase flex items-center justify-center gap-1.5 active:scale-95">
-                <Check className="w-4 h-4" /> Ajouter {reloadAmount} €
+              <div className="text-center">
+                <div className="text-[11px] font-black uppercase text-slate-400">{reloadMode === 'add' ? 'Monnaie donnée' : 'Sacoche réelle'}</div>
+                <div className="text-4xl font-black text-white tabular-nums h-12 leading-[48px]">{reloadInput === '' ? <span className="text-slate-600">0</span> : reloadInput} €</div>
+                <div className="text-xs font-black text-slate-400 tabular-nums">
+                  Actuelle {money(Number(driverForCashReload.cash_float || 0))}
+                  {reloadMode === 'add' && reloadValue > 0 && <> · après {money(Number(driverForCashReload.cash_float || 0) + reloadValue)}</>}
+                </div>
+              </div>
+              {reloadMode === 'add' && (
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[10, 20, 30, 50].map(amt => (
+                    <button key={amt} onClick={() => setReloadInput(String(amt))} className={`h-10 font-black text-sm border-2 ${reloadInput === String(amt) ? 'bg-amber-500 border-amber-500 text-slate-950' : 'bg-slate-800 text-white border-slate-700'}`}>
+                      +{amt}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-1.5">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'del'].map(key => (
+                  <button key={key} onClick={() => pressReloadKey(key)} aria-label={key === 'del' ? 'Effacer' : key}
+                    className="h-12 bg-slate-800 border-2 border-slate-700 text-white font-black text-xl active:scale-95 flex items-center justify-center">
+                    {key === 'del' ? <Delete className="w-5 h-5" /> : key}
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={() => handleUpdateCashFloat(driverForCashReload, reloadValue, reloadMode)}
+                disabled={reloadMode === 'add' ? reloadValue <= 0 : reloadInput === ''}
+                className="w-full h-12 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black text-sm uppercase flex items-center justify-center gap-1.5 active:scale-95">
+                <Check className="w-4 h-4" /> {reloadMode === 'add' ? `Ajouter ${money(reloadValue)}` : `Sacoche à ${money(reloadValue)}`}
               </button>
             </div>
           </div>
