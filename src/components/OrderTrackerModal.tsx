@@ -34,6 +34,7 @@ import { chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, s
 import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince } from '@/lib/orderGuards';
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 interface OrderTrackerModalProps {
   onClose: () => void;
@@ -909,9 +910,12 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
             </div>
           </div>
 
+          <div className="flex items-center gap-2 shrink-0">
+          <HelpButton section={view === 'livraisons' ? 'livraison' : 'suivi'} className="w-10 h-10 shrink-0 bg-gray-100 text-gray-500 rounded-lg flex items-center justify-center text-[18px] font-black hover:bg-gray-200 active:scale-90 transition-all cursor-pointer" />
           <button onClick={onClose} aria-label="Fermer" className="w-10 h-10 shrink-0 bg-red-100 text-red-600 rounded-lg flex items-center justify-center font-black hover:bg-red-200 active:scale-90 transition-all">
             <X size={24} />
           </button>
+          </div>
         </div>
 
         {/* CORPS : Tableau */}

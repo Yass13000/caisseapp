@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { staffSessionFields, logAction } from '@/lib/staff';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 // Supabase rend 1000 lignes au plus par lecture : on lit page par page pour ne jamais tronquer un Z
 const fetchAllRows = async (build: () => any): Promise<{ data: any[] | null; error: any }> => {
@@ -466,6 +467,7 @@ const CashSessionModal = ({
               {currentSessionId ? 'En service' : 'Non ouverte'}
             </span>
 
+            <HelpButton section="journee" className="w-9 h-9 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 flex items-center justify-center text-[18px] font-bold transition-colors cursor-pointer" />
             <button 
               type="button"
               onClick={() => onClose(false)} 

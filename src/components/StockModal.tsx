@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { X, Package, Search, ChevronDown, ChevronRight, Layers, AlertOctagon, ListTree } from 'lucide-react';
 import { supabase, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 interface StockItem {
   id: number | string;
@@ -326,6 +327,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
           />
         </div>
 
+        <HelpButton section="stocks" className="h-12 w-12 2xl:h-16 2xl:w-16 bg-gray-50 text-gray-500 rounded-xl 2xl:rounded-2xl flex items-center justify-center text-[20px] font-black hover:bg-gray-100 active:scale-95 transition-all border border-gray-100 shrink-0 cursor-pointer" />
         <button 
           onClick={onClose} 
           className="h-12 2xl:h-16 px-4 2xl:px-8 bg-red-50 text-red-600 rounded-xl 2xl:rounded-2xl flex items-center justify-center font-black text-base 2xl:text-xl hover:bg-red-100 active:scale-95 transition-all gap-2 border border-red-100 shrink-0"

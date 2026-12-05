@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { X, CreditCard, Banknote, Check, Delete, Wallet } from 'lucide-react';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 // Livraison : le client paie AU LIVREUR. Rien ne part sur le TPE de la caisse.
 // On note seulement le mode prévu (CB ou espèces) et, en espèces, avec quel billet le client paie,
@@ -68,9 +69,12 @@ export const DeliveryPaymentModal: React.FC<Props> = ({ total, themeColors, isPr
             <h2 className="text-xl font-black uppercase tracking-tight" style={{ color: themeColors.secondary }}>Paiement à la livraison</h2>
             <p className="text-sm font-bold text-gray-400">Le client paie au livreur — rien ne part sur le TPE</p>
           </div>
+          <div className="flex items-center gap-2 shrink-0">
+          <HelpButton section="livraison" className="w-10 h-10 bg-gray-100 text-gray-500 rounded-xl flex items-center justify-center text-[18px] font-black hover:bg-gray-200 active:scale-90 transition cursor-pointer" />
           <button onClick={onClose} aria-label="Fermer" className="w-10 h-10 bg-gray-100 text-gray-500 rounded-xl flex items-center justify-center hover:bg-gray-200 active:scale-90 transition">
             <X size={22} />
           </button>
+          </div>
         </div>
 
         <div className="px-6 pb-2 flex items-baseline justify-between">

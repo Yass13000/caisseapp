@@ -31,11 +31,37 @@ const WINDOW_MINUTES = 30;   // commandes plus anciennes : jamais imprimées en 
 const POLL_MS = 20000;       // filet de sécurité si une notification en direct est perdue
 const MAX_ATTEMPTS = 3;
 const PAUSE_MS = 120000;     // après 3 échecs : nouvel essai 2 minutes plus tard (imprimante rallumée)
+const KITCHEN_OFF_WAIT_MS = 30000; // caisse au bon cuisine coupé : laisse d'abord sa chance à une caisse qui l'imprime
 
 const getSetting = (key: string, fallback: any) => {
   const api = (window as any).electronAPI;
   if (api?.getSetting) return api.getSetting(key, fallback);
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+};
+
+// Imprimantes qui ne sortent pas de papier (le ticket finirait en fichier)
+const VIRTUAL_PRINTER = /pdf|xps|onenote|fax|document writer|send to/i;
+let printerCheck: { at: number; ok: boolean } | null = null;
+
+/**
+ * Cette caisse a-t-elle une vraie imprimante ? Une caisse sans imprimante (juste pour le tableau)
+ * ne doit pas prendre les commandes : sur Windows, elle « imprimait » sur l'imprimante par défaut
+ * (souvent un PDF) et la commande passait pour imprimée sans qu'aucun ticket ne sorte.
+ * Imprimante choisie dans les réglages : oui. Sinon, sur Windows, on regarde les imprimantes
+ * installées (hors PDF, XPS…), une fois par minute. Tablette Android : inchangé.
+ */
+const hasRealPrinter = async (): Promise<boolean> => {
+  if (getSetting('imprimante_cuisine', '') || getSetting('imprimante_caisse', '')) return true;
+  const api = (window as any).electronAPI;
+  if (!/Electron/i.test(navigator.userAgent) || typeof api?.getPrinters !== 'function') return true;
+  if (printerCheck && Date.now() - printerCheck.at < 60000) return printerCheck.ok;
+  let ok = true;
+  try {
+    const list = await api.getPrinters();
+    if (Array.isArray(list)) ok = list.some((p: any) => p?.name && !VIRTUAL_PRINTER.test(String(p.name)));
+  } catch { /* dans le doute : comme avant */ }
+  printerCheck = { at: Date.now(), ok };
+  return ok;
 };
 
 const typeLabel = (id: string) =>
@@ -190,15 +216,27 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
     let stopped = false;
     const busy = new Set<string>();
     const attempts = new Map<string, { n: number; at: number }>();
+    const firstSeen = new Map<string, number>();
 
     const handle = async (order: any, fresh = false) => {
       const key = String(order?.id ?? '');
       if (!key || stopped || busy.has(key) || !isPending(order, fresh) || !canPrint()) return;
       const fromApp = isAppPending(order, fresh);
       if (!fromApp && !isBorneKitchenPrintEnabled()) return;
-      // Commande app : seule une caisse qui imprime les tickets cuisine la réserve (sinon une caisse
-      // au ticket cuisine coupé la marquait « imprimée » et la cuisine ne recevait jamais rien)
-      if (fromApp && getSetting('print_kitchen_ticket', 'true') === 'false') return;
+      // Commande app sur une caisse au bon cuisine coupé : elle attend 30 s. Une caisse qui imprime la
+      // cuisine la prend d'abord (sinon la cuisine ne recevait jamais rien) ; si aucune ne l'a prise
+      // (restaurant à une seule caisse, cuisine sur écran…), celle-ci imprime au moins le ticket caisse.
+      if (fromApp && getSetting('print_kitchen_ticket', 'true') === 'false') {
+        // Ni bon cuisine ni ticket caisse automatiques : cette caisse ne s'en occupe jamais
+        if (getSetting('auto_print_receipt', 'true') === 'false') return;
+        const seen = firstSeen.get(key);
+        if (seen === undefined) {
+          firstSeen.set(key, Date.now());
+          setTimeout(() => { handle(order, fresh); }, KITCHEN_OFF_WAIT_MS + 500);
+          return;
+        }
+        if (Date.now() - seen < KITCHEN_OFF_WAIT_MS) return;
+      }
       const tried = attempts.get(key);
       if (tried && tried.n >= MAX_ATTEMPTS) {
         if (Date.now() - tried.at < PAUSE_MS) return;
@@ -206,6 +244,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       }
       busy.add(key);
       try {
+        if (!(await hasRealPrinter())) return;
         // Réservation : une seule caisse obtient la commande
         let claim = supabase
           .from('orders')
@@ -216,6 +255,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
           .neq('status', 'Annulée');
         claim = fromApp ? claim.eq('order_origin', 'app') : claim.not('kitchen_print_requested_at', 'is', null);
         const { data: claimed, error } = await claim.select('*');
+        if (!error) firstSeen.delete(key);
         if (error || !claimed || claimed.length === 0) return;
         let ok = false;
         try {

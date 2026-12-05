@@ -6,6 +6,7 @@ import {
   getOptionsSnapshot, snapshotRules, snapshotProductSubGroups, snapshotIngredients,
   snapshotOptionSubGroups, snapshotGroupProducts
 } from '@/features/menu/optionsPreload';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 export interface CustomizationOption { 
   id: number | string; 
@@ -1378,6 +1379,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             <button onClick={onClose} className="bg-red-500 text-white font-black px-6 py-3.5 rounded-xl uppercase tracking-wider active:scale-95 transition-transform text-sm cursor-pointer">
               Annuler
             </button>
+            <HelpButton section="commande" className="w-12 h-12 rounded-xl bg-gray-100 text-gray-500 text-[20px] font-black flex items-center justify-center hover:bg-gray-200 active:scale-95 transition-transform cursor-pointer flex-shrink-0" />
             <div className="h-10 w-px bg-gray-200"></div>
 
             <h2 className="text-2xl font-black text-secondary uppercase tracking-widest flex items-center gap-4">

@@ -36,6 +36,7 @@ import { toast } from 'sonner';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { prepTimingPatch } from '@/lib/prepTiming';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 interface Order {
   id: string | number;
@@ -161,6 +162,7 @@ const FitHeader = ({ className, onClick, children }: { className: string; onClic
 };
 
 const COLS_STORAGE_KEY = 'dashboard_colonnes';
+const SORT_STORAGE_KEY = 'dashboard_ordre';
 const COLS_MAX = 8;
 
 const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
@@ -208,6 +210,16 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
     } catch { return 'auto'; }
   });
   const [isColMenuOpen, setIsColMenuOpen] = useState(false);
+
+  // Ordre des commandes, choisi avec la roue dentée (mémorisé sur cet appareil).
+  // 'desc' = les plus récentes d'abord (comportement d'origine), 'asc' = les plus anciennes d'abord.
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => {
+    try { return localStorage.getItem(SORT_STORAGE_KEY) === 'asc' ? 'asc' : 'desc'; } catch { return 'desc'; }
+  });
+  const chooseSort = (value: 'asc' | 'desc') => {
+    setSortDir(value);
+    try { localStorage.setItem(SORT_STORAGE_KEY, value); } catch {}
+  };
 
   const chooseCols = (value: 'auto' | number) => {
     setColPref(value);
@@ -608,6 +620,8 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
 
   const displayedOrders = useMemo(() => {
     let list = activeTab === 'en_cours' ? activeOrders : closedOrdersByNumber;
+    // Les deux listes arrivent des plus récentes aux plus anciennes : on retourne pour l'ordre croissant
+    if (sortDir === 'asc') list = [...list].reverse();
 
     if (!searchQuery.trim()) return list;
 
@@ -618,7 +632,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
       const phone = String(o.customer_phone || '').toLowerCase();
       return num.includes(q) || name.includes(q) || phone.includes(q);
     });
-  }, [activeTab, activeOrders, closedOrdersByNumber, searchQuery]);
+  }, [activeTab, activeOrders, closedOrdersByNumber, searchQuery, sortDir]);
 
   const columns = useMemo(() => {
     const cols: Order[][] = Array.from({ length: colCount }, () => []);
@@ -945,8 +959,8 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
               type="button"
               onClick={() => setIsColMenuOpen(o => !o)}
               className={`h-9 w-9 flex items-center justify-center rounded-none transition-all active:scale-95 ${isColMenuOpen ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}
-              title="Nombre de cartes par ligne"
-              aria-label="Nombre de cartes par ligne"
+              title="Réglages de l'affichage"
+              aria-label="Réglages de l'affichage"
             >
               <Settings size={18} />
             </button>
@@ -954,6 +968,19 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setIsColMenuOpen(false)} />
                 <div className="absolute right-0 top-full mt-1 z-50 w-64 max-w-[calc(100vw-16px)] bg-slate-900 border-2 border-slate-700 shadow-xl p-3">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-slate-300 mb-2">Ordre des commandes</p>
+                  <div className="grid grid-cols-2 gap-1.5 mb-4">
+                    {([['desc', 'Décroissant'], ['asc', 'Croissant']] as const).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => chooseSort(value)}
+                        className={`h-11 font-black text-xs uppercase transition-all active:scale-95 ${sortDir === value ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <p className="text-[11px] font-black uppercase tracking-wider text-slate-300 mb-2">Cartes par ligne</p>
                   <button
                     type="button"
@@ -980,6 +1007,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
             )}
           </div>
 
+          <HelpButton section={activeTab === 'livraisons' ? 'livraison' : 'en-cours'} className="h-9 w-9 bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-[17px] font-black transition-all cursor-pointer shrink-0" />
           <button 
             type="button"
             onClick={onClose} 

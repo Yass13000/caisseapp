@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { ClientOrderHistory } from '@/components/ClientOrderHistory';
 import { getLoyaltyScope } from '@/lib/loyaltyPoints';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 /**
  * Franchise : les clients sont communs à tous les restaurants du groupe (une seule appli).
@@ -678,6 +679,7 @@ export const DeliveryModalCaisse = ({
               <div className={`w-2 h-2 rounded-full ${isRestoGeolocated ? 'bg-green-400' : 'bg-red-500'}`}></div>
               {isRestoGeolocated ? 'GPS ACTIF' : 'GPS INACTIF'}
             </div>
+            <HelpButton section="livraison" className="w-8 h-8 hover:bg-white/20 rounded-lg flex items-center justify-center text-[17px] font-black transition-colors cursor-pointer" />
             <button onClick={onClose} className="hover:bg-white/20 rounded-lg p-1.5 transition-colors">
               <X className="h-5 w-5"/>
             </button>

@@ -26,7 +26,7 @@ import {
   ClipboardList, History, Package, Wifi, WifiOff,
   UserRound, CalendarDays, LayoutDashboard, AlertTriangle,
   CreditCard, Banknote, CheckCircle2, Store, ArchiveRestore,
-  Calculator, Hourglass, Plus, RotateCcw, RotateCw,
+  Calculator, Hourglass, Plus, RotateCcw, RotateCw, CircleHelp,
   X, Check, Equal, Receipt, ArrowLeftRight, Loader2, Gift, Tag, MoreHorizontal, MessageSquare, Ticket
 } from 'lucide-react';
 
@@ -58,6 +58,7 @@ import { isCategoryOpen, categoryScheduleLabel, hasCategorySchedule } from '@/li
 import { TapToPayIcon, publicAsset } from '@/components/MaskIcon';
 import { refreshStaff, resolvePin, loginStaffOnline, setCurrentUser, useCurrentUser, getCurrentUser, staffOrderFields, logAction } from '@/lib/staff';
 import PermissionGate, { requirePermission } from '@/components/PermissionGate';
+import { HelpCenter, HelpButton, openHelp } from '@/components/help/HelpCenter';
 
 export interface Product {
   id: number | string;
@@ -648,6 +649,7 @@ export const PaymentModal = ({ subtotal, deliveryFee = 0, themeColors, onClose, 
               )}
             </div>
             <div className="flex items-center gap-2 text-secondary">
+              <HelpButton section="encaisser" className="w-12 h-12 rounded-xl text-gray-400 text-[20px] font-bold hover:bg-gray-100 flex items-center justify-center active:scale-95 cursor-pointer" />
               <Receipt size={20} className="text-gray-400" />
               <span className="text-2xl font-black tabular-nums">{fmtCents(totalCents)} €</span>
             </div>
@@ -3204,6 +3206,7 @@ const Caisse = () => {
             
             <button onClick={async () => { if (await requirePermission('stocks')) setIsStockOpen(true); }} className={rightBarBtnClass} style={{ color: themeColors.primary }} title="Gérer les stocks"><Package size={24} /></button>
             <button onClick={async () => { if (await requirePermission('reglages')) setIsSettingsOpen(true); }} className={rightBarBtnClass} style={{ color: themeColors.primary }}><Settings size={24} /></button>
+            <button onClick={() => openHelp()} className={rightBarBtnClass} style={{ color: themeColors.primary }} title="Aide" aria-label="Aide"><CircleHelp size={24} /></button>
           </div>
           
           <div className="w-full px-2 pb-1 flex flex-col items-center gap-1.5">
@@ -3380,6 +3383,7 @@ const Caisse = () => {
 
       <React.Suspense fallback={null}>
       <PermissionGate />
+      <HelpCenter />
       {isDashboardOpen && <OrdersDashboardModal onClose={() => setIsDashboardOpen(false)} />}
       {isOrderTrackerOpen && <OrderTrackerModal onClose={() => setIsOrderTrackerOpen(false)} onLoadOrder={handleLoadOrderIntoCart} />}
       {isHistoryOpen && <OrderHistoryModal onClose={() => setIsHistoryOpen(false)} onCorrectOrder={handleCorrectPaidOrder} onOpenDrawer={() => openCashDrawer(true)} />}

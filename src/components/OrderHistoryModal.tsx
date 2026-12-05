@@ -31,6 +31,7 @@ import { requirePermission } from '@/components/PermissionGate';
 import { getCurrentUser, logAction } from '@/lib/staff';
 import { CancelPaidOrderSheet } from '@/components/PaidOrderSheets';
 import { cancelBlockReason, correctBlockReason, fetchOpenSession, fetchCorrections, isKitchenDone, euros, totalOf } from '@/lib/paidOrderCorrection';
+import { HelpButton } from '@/components/help/HelpCenter';
 
 const getSecureSetting = (key: string, defaultValue: any) => {
   if ((window as any).electronAPI?.getSetting) return (window as any).electronAPI.getSetting(key, defaultValue);
@@ -753,6 +754,8 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
               )}
             </div>
 
+            <div className="flex items-center gap-2 shrink-0">
+            <HelpButton section="historique" className="w-9 h-9 bg-gray-100 text-gray-500 hover:bg-gray-200 rounded-xl flex items-center justify-center text-[17px] font-black transition-all active:scale-90 cursor-pointer" />
             <button 
               onClick={onClose} 
               className="w-9 h-9 bg-red-50 text-red-600 hover:bg-red-500 hover:text-white rounded-xl flex items-center justify-center font-black transition-all active:scale-90"
@@ -760,6 +763,7 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
             >
               <X size={20} />
             </button>
+            </div>
             </div>
           </div>
 
