@@ -1,12 +1,14 @@
 import { createClient } from '@supabase/supabase-js';
 import { attachBadgeRealtime, badgeFetch, startDeviceBadge } from './deviceBadge';
+import { menuCacheFetch } from './menuCacheFetch';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   global: {
-    fetch: badgeFetch({
+    // Lectures du menu par le relais avec cache, le reste comme avant
+    fetch: menuCacheFetch({ supabaseUrl, anonKey: supabaseAnonKey }, badgeFetch({
       app: 'caisse',
       supabaseUrl,
       anonKey: supabaseAnonKey,
@@ -15,7 +17,7 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
           return getActiveRestaurantId();
         } catch { return null; }
       },
-    }),
+    })),
   },
 });
 attachBadgeRealtime(supabase);
