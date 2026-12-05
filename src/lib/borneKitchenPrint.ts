@@ -28,10 +28,16 @@ export const setBorneKitchenPrintEnabled = (on: boolean) => {
 };
 
 const WINDOW_MINUTES = 30;   // commandes plus anciennes : jamais imprimées en rattrapage
-const POLL_MS = 20000;       // filet de sécurité si une notification en direct est perdue
+// Filet de sécurité si une notification en direct est perdue (le direct reste le chemin normal).
+// 60 s et non 20 s : ces relectures de chaque caisse pesaient lourd sur la base pendant le service.
+const POLL_MS = 60000;
 const MAX_ATTEMPTS = 3;
 const PAUSE_MS = 120000;     // après 3 échecs : nouvel essai 2 minutes plus tard (imprimante rallumée)
 const KITCHEN_OFF_WAIT_MS = 30000; // caisse au bon cuisine coupé : laisse d'abord sa chance à une caisse qui l'imprime
+
+// Relecture de contrôle : seulement les colonnes utiles pour savoir si la commande attend son ticket.
+// La commande complète est relue au moment de la réserver (une seule fois, par une seule caisse).
+const SWEEP_COLUMNS = 'id, restaurant_id, order_origin, status, created_at, scheduled_time, kitchen_printed_at, kitchen_print_requested_at';
 
 const getSetting = (key: string, fallback: any) => {
   const api = (window as any).electronAPI;
@@ -287,7 +293,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
         const since = new Date(Date.now() - WINDOW_MINUTES * 60000).toISOString();
         const { data } = await supabase
           .from('orders')
-          .select('*')
+          .select(SWEEP_COLUMNS)
           .eq('restaurant_id', restaurantId)
           .is('kitchen_printed_at', null)
           .gte('kitchen_print_requested_at', since)
@@ -298,7 +304,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
       // Commandes appli pas encore imprimées (notification en direct perdue, caisse rallumée…)
       const { data: appOrders } = await supabase
         .from('orders')
-        .select('*')
+        .select(SWEEP_COLUMNS)
         .eq('restaurant_id', restaurantId)
         .eq('order_origin', 'app')
         .is('kitchen_printed_at', null)

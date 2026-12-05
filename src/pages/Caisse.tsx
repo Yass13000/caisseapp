@@ -1027,13 +1027,19 @@ const Caisse = () => {
     if (!restoId || restoId === 'undefined' || restoId === 'null') return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
+    // Heure d'ouverture de la caisse gardée 5 minutes : relue à chaque changement de commande,
+    // elle doublait les appels à la base pendant le service
+    let sessionCache: { at: number; openedAt: string | null } | null = null;
     const refresh = async () => {
       const now = new Date();
       // Service qui passe minuit : on repart de l'ouverture de la caisse
-      const { data: openSession } = await supabase.from('cash_sessions').select('opened_at')
-        .eq('restaurant_id', restoId).eq('status', 'OPEN').is('closed_at', null)
-        .order('opened_at', { ascending: false }).limit(1).maybeSingle();
-      const start = pendingSince((openSession as any)?.opened_at, now);
+      if (!sessionCache || Date.now() - sessionCache.at > 5 * 60000) {
+        const { data: openSession, error: sessionErr } = await supabase.from('cash_sessions').select('opened_at')
+          .eq('restaurant_id', restoId).eq('status', 'OPEN').is('closed_at', null)
+          .order('opened_at', { ascending: false }).limit(1).maybeSingle();
+        if (!sessionErr) sessionCache = { at: Date.now(), openedAt: (openSession as any)?.opened_at ?? null };
+      }
+      const start = pendingSince(sessionCache?.openedAt, now);
       const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
       const { count, error } = await supabase
         .from('orders')
@@ -1045,7 +1051,8 @@ const Caisse = () => {
         .lte('created_at', end);
       if (!cancelled && !error) setPendingPaymentCount(count || 0);
     };
-    const scheduleRefresh = () => { clearTimeout(timer); timer = setTimeout(refresh, 400); };
+    // Rafale de changements (cuisine, impression, encaissement) : un seul recomptage toutes les 2 s au plus
+    const scheduleRefresh = () => { clearTimeout(timer); timer = setTimeout(refresh, 2000); };
     refresh();
     const channel = supabase
       .channel('caisse_pending_payment_count')
@@ -1413,9 +1420,10 @@ const Caisse = () => {
     }
   };
 
-  // Les options préchargées sont rafraîchies régulièrement (changements faits depuis l'admin)
+  // Les options préchargées sont rafraîchies régulièrement (changements faits depuis l'admin) ;
+  // toutes les 10 min : c'est la plus grosse lecture de la caisse
   useEffect(() => {
-    const timer = window.setInterval(() => preloadOptions(getActiveRestaurantId()), 2 * 60 * 1000);
+    const timer = window.setInterval(() => preloadOptions(getActiveRestaurantId()), 10 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, []);
 

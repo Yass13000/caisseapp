@@ -325,10 +325,10 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     fetchPendingOrders(); 
   }, [filterDate, sortOrder]);
 
-  // Filet de sécurité si le temps réel décroche : relecture discrète toutes les 20 s et au retour de veille
+  // Filet de sécurité si le temps réel décroche : relecture discrète toutes les 60 s et au retour de veille
   useEffect(() => {
     const tick = () => { if (document.visibilityState === 'visible') fetchPendingOrders(true); };
-    const timer = window.setInterval(tick, 20000);
+    const timer = window.setInterval(tick, 60000);
     document.addEventListener('visibilitychange', tick);
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
   }, []);

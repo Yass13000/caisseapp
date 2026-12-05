@@ -384,6 +384,27 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       if (data && data.length > 0) {
         setDrivers(prev => mergeDriversAndLocations(prev, data));
       }
+
+      // Statut en ligne et sacoche des livreurs : relus ici, les fiches clients n'étant plus
+      // forcément diffusées en direct (trop de changements de fiches pour la base)
+      const { data: profs } = await supabase
+        .from('profiles')
+        .select('id, customer_name, phone, is_driver_online, cash_float')
+        .eq('restaurant_id', activeRestoId)
+        .or('is_driver.eq.true,role.eq.driver,role.eq.livreur');
+      if (Array.isArray(profs) && profs.length > 0) {
+        const byId = new Map(profs.map((r: any) => [String(r.id), r]));
+        setDrivers(list => list.map(d => {
+          const r: any = byId.get(d.id);
+          return r ? {
+            ...d,
+            customer_name: r.customer_name || d.customer_name,
+            phone: r.phone || d.phone,
+            is_driver_online: r.is_driver_online === true,
+            cash_float: Number(r.cash_float ?? d.cash_float ?? 0),
+          } : d;
+        }));
+      }
     }, 30000);
 
     return () => clearInterval(poll);
