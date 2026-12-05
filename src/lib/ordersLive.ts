@@ -120,6 +120,7 @@ class Hub {
     if (this.bc) return;
     const channel = supabase.channel(`commandes:${this.resto}`, { config: { private: true } });
     this.bc = channel;
+    let refusals = 0;
     channel.on('broadcast', { event: '*' }, (msg: any) => {
       if (this.mode !== 'broadcast') return;
       const p = msg?.payload?.record !== undefined || msg?.payload?.old_record !== undefined ? msg.payload : msg?.payload?.payload || msg?.payload || {};
@@ -130,7 +131,8 @@ class Hub {
     if (this.joinTimer) clearTimeout(this.joinTimer);
     // Pas de réponse : on reste (ou on revient) sur le direct
     this.joinTimer = setTimeout(() => { if (this.mode !== 'broadcast') this.fallbackToDirect(); }, BROADCAST_JOIN_MS);
-    channel.subscribe((status: string) => {
+    // Le badge doit être chargé avant d'entrer sur le canal privé (sinon premier refus)
+    const join = () => channel.subscribe((status: string) => {
       if (this.bc !== channel) return;
       if (status === 'SUBSCRIBED') {
         if (this.joinTimer) { clearTimeout(this.joinTimer); this.joinTimer = null; }
@@ -141,10 +143,19 @@ class Hub {
         this.closeDirect();
         // Bascule direct → diffusion (ou reconnexion) : on relit pour ne rien rater entre les deux
         if (wasLive || this.needResync) { this.needResync = false; this.resync(); }
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        // Refus passager (jeton pas encore prêt) : le canal réessaie seul. Au 3e refus, on reste sur le direct
+        // jusqu'à la prochaine vérification (5 min)
+        refusals += 1;
+        if (refusals >= 3 || this.mode === 'broadcast') this.fallbackToDirect();
+      } else if (status === 'CLOSED') {
         this.fallbackToDirect();
       }
     });
+    const realtime: any = (supabase as any).realtime;
+    Promise.resolve(typeof realtime?.setAuth === 'function' ? realtime.setAuth() : null)
+      .catch(() => null)
+      .then(() => { if (this.bc === channel) join(); });
   }
 
   private fallbackToDirect() {
