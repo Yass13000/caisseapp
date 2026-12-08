@@ -21,6 +21,7 @@ let channelResto: string | null = null;
 let ready = false;
 let refusals = 0;
 let pausedUntil = 0;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 const pending: { kind: SignalKind; payload: Record<string, unknown> }[] = [];
 
 const close = () => {
@@ -28,7 +29,19 @@ const close = () => {
   ready = false;
 };
 
+// On coupe et on réessaie seul plus tard (après un refus, le badge a pu arriver entre-temps)
+const pause = (ms = RETRY_AFTER_REFUSAL_MS) => {
+  close();
+  pausedUntil = Date.now() + ms;
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (!channel && channelResto) open(channelResto);
+  }, ms);
+};
+
 const open = (resto: string) => {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   close();
   channelResto = resto;
   refusals = 0;
@@ -41,19 +54,24 @@ const open = (resto: string) => {
     if (kind === 'menu') menuChangedHere();
     listeners.forEach(l => { try { l(kind as SignalKind, msg?.payload || {}); } catch { /* un écran en erreur ne bloque pas les autres */ } });
   });
-  const join = () => c.subscribe((status: string) => {
+  const join = () => c.subscribe((status: string, err?: Error) => {
     if (channel !== c) return;
     if (status === 'SUBSCRIBED') {
       ready = true;
       refusals = 0;
       while (pending.length) { const p = pending.shift()!; void c.send({ type: 'broadcast', event: p.kind, payload: p.payload }); }
-    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-      ready = false;
-      // Pas de droit (appareil non badgé) : on arrête d'insister pour 10 minutes
-      refusals += 1;
-      if (refusals >= 3) { close(); pausedUntil = Date.now() + RETRY_AFTER_REFUSAL_MS; }
+    } else if (status === 'CHANNEL_ERROR' && /unauthori[sz]ed|permission/i.test(String(err?.message || ''))) {
+      // Refus (appareil non badgé) : on coupe tout de suite et on réessaie dans 10 minutes.
+      // Sinon la bibliothèque relance seule toutes les 10 s, sans fin et sans nous prévenir.
+      pause();
     } else if (status === 'CLOSED') {
+      // Canal fermé par le serveur : la bibliothèque ne le rouvrirait pas proprement, on le rouvre dans 30 s
+      pause(30000);
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      // Coupure réseau : la bibliothèque réessaie seule ; on coupe seulement si ça dure
       ready = false;
+      refusals += 1;
+      if (refusals >= 3) pause();
     }
   });
   const realtime: any = (supabase as any).realtime;
