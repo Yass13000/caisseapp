@@ -104,7 +104,9 @@ export const badgeFetch = (o: Options, base: typeof fetch = (i, n) => fetch(i, n
     if (!mine()) return base(input, init);
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : '';
     const headers = new Headers(init.headers);
-    if (!url.startsWith(`${o.supabaseUrl}/rest/v1/`) || headers.get('Authorization') !== `Bearer ${o.anonKey}`) return base(input, init);
+    // Tables et fichiers (envoi des visuels) : le stockage refuse aussi un appareil sans badge
+    const api = url.startsWith(`${o.supabaseUrl}/rest/v1/`) || url.startsWith(`${o.supabaseUrl}/storage/v1/`);
+    if (!api || headers.get('Authorization') !== `Bearer ${o.anonKey}`) return base(input, init);
     const badge = activeToken() || (await recover());
     if (!badge) return base(input, init);
     const send = (t: string) => {
