@@ -184,5 +184,9 @@ export const debitSaleRewards = async (userId: string, points: number, restoId: 
     console.error('Débit fidélité caisse impossible :', error?.message || data?.error);
     return `[⚠️ POINTS FIDÉLITÉ NON DÉBITÉS (${points} pts) — à retirer manuellement]`;
   }
+  // Commande déjà débitée (cadeaux ajoutés après coup) : la base n'en prend qu'un par commande
+  if ((data as any).already === true) {
+    return `[⚠️ POINTS FIDÉLITÉ NON DÉBITÉS (${points} pts) : cadeaux ajoutés après coup — à retirer manuellement]`;
+  }
   return null;
 };

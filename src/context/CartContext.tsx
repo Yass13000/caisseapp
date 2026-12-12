@@ -88,7 +88,10 @@ const generateCartKey = (payload: any) => {
         .map((i: any) => String(i?.id ?? i?.name ?? i)).sort().join('.');
     const isSolo = (payload.isSolo ?? product?.isSolo) === true ? 'solo' : 'std';
     const price = Number(product?.price ?? payload.price ?? 0) || 0;
-    const reward = (payload.isReward === true || product?.isReward === true) ? 'reward' : '';
+    // Cadeau : palier et origine dans la clé (deux cadeaux de paliers différents ne fusionnent jamais)
+    const reward = (payload.isReward === true || product?.isReward === true)
+        ? `reward-${payload.tierId ?? product?.tierId ?? ''}${payload.caisseReward === true ? '-caisse' : ''}${payload.rewardDebited === true ? '-debite' : ''}`
+        : '';
 
     return `${productId}_opts_${optIds.join('-')}_${isSolo}_${price}_rm${removed}${reward ? `_${reward}` : ''}`;
 };

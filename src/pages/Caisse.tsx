@@ -1020,7 +1020,7 @@ const Caisse = () => {
 
   // Récompenses offertes à la caisse (celles d'une commande appli ou borne sont déjà débitées)
   const caisseRewardPoints = (items: any[]) => (items || []).reduce((sum: number, it: any) =>
-    it?.caisseReward === true ? sum + (Number(it.rewardPoints) || 0) * (Number(it.quantity) || 1) : sum, 0);
+    it?.caisseReward === true && it?.rewardDebited !== true ? sum + (Number(it.rewardPoints) || 0) * (Number(it.quantity) || 1) : sum, 0);
   const rewardPointsInTicket = caisseRewardPoints(cartState.items);
 
   // Ticket vidé (vente enregistrée, ticket annulé) : le client fidèle repart avec
@@ -1031,23 +1031,38 @@ const Caisse = () => {
   }, [cartItemCount]);
 
   /** Rattache le client fidèle à la commande (fiche du magasin créée si besoin) */
-  const attachLoyaltyClient = async (target: any, restoId: string) => {
+  const attachLoyaltyClient = async (target: any, restoId: string): Promise<boolean> => {
     const c = loyaltyClientRef.current;
-    if (!c) return;
+    if (!c) return false;
     if (await ensureStoreProfile(c.id, restoId)) {
       target.user_id = c.id;
       target.profile_id = c.id;
-    } else {
-      customToast("Client fidèle non rattaché : fiche introuvable", "error");
+      return true;
     }
+    customToast("Client fidèle non rattaché : fiche introuvable", "error");
+    return false;
+  };
+
+  /** Commande rouverte : rattachée au client fidèle si elle n'a pas de client, jamais au client d'un autre */
+  const attachLoyaltyToLoaded = async (target: any, orderId: any, restoId: string): Promise<boolean> => {
+    const c = loyaltyClientRef.current;
+    if (!c) return false;
+    const { data: owner } = await supabase.from('orders').select('user_id, profile_id').eq('id', orderId).maybeSingle();
+    const ownerId = owner?.user_id || owner?.profile_id || null;
+    if (!ownerId) return attachLoyaltyClient(target, restoId);
+    if (String(ownerId) === String(c.id)) return true;
+    customToast("Commande d'un autre client fidèle : cadeaux non débités", "error");
+    return false;
   };
 
   /** Débit des récompenses offertes à la caisse, relié à la commande */
-  const debitLoyaltyRewards = async (orderId: any, orderNumber: string, restoId: string, items: any[], comment: string | null) => {
+  const debitLoyaltyRewards = async (orderId: any, orderNumber: string, restoId: string, items: any[], comment: string | null, linked: boolean) => {
     const c = loyaltyClientRef.current;
     const pts = caisseRewardPoints(items);
     if (!c || !orderId || pts <= 0) return;
-    const alert = await debitSaleRewards(c.id, pts, restoId, orderId, orderNumber);
+    const alert = linked
+      ? await debitSaleRewards(c.id, pts, restoId, orderId, orderNumber)
+      : `[⚠️ POINTS FIDÉLITÉ NON DÉBITÉS (${pts} pts) : client non rattaché — à retirer manuellement]`;
     if (alert) {
       customToast("Points fidélité non débités", "error");
       await supabase.from('orders').update({ comment: [alert, comment].filter(Boolean).join(' ') }).eq('id', orderId).then(() => {}, () => {});
@@ -1057,7 +1072,7 @@ const Caisse = () => {
   const unlinkLoyaltyClient = () => {
     // Sans client, plus de récompense offerte
     cartState.items.forEach((it: any) => {
-      if (it?.caisseReward === true) removeFromCart(it.customKey || it.cartKey || it.id);
+      if (it?.caisseReward === true && it?.rewardDebited !== true) removeFromCart(it.customKey || it.cartKey || it.id);
     });
     setLoyaltyClient(null);
     setIsLoyaltyOpen(false);
@@ -1764,7 +1779,9 @@ const Caisse = () => {
     loadedLinesRef.current = [];
     setTimeout(() => {
       // Ligne rouverte : calcul commun (aussi vérifié par « npm run verif:encaissement »)
-      const built = items.map((item, idx) => buildLoadedCartItem(item, idx, orderId, menuData));
+      // Cadeaux caisse déjà débités à l'enregistrement : jamais recomptés
+      const built = items.map((item, idx) => buildLoadedCartItem(item, idx, orderId, menuData))
+        .map((line: any) => (line?.caisseReward === true ? { ...line, rewardDebited: true } : line));
       built.forEach(line => addToCart(line));
       loadedSignatureRef.current = ticketSignature(built);
       loadedLinesRef.current = built;
@@ -2147,21 +2164,29 @@ const Caisse = () => {
     const uniqueCartKey = `${effectiveProductId}-${optionsHash}`;
 
     let originalQty = 1;
+    let editedLine: any = null;
     if (editingItemKey) {
       const found = cartState.items.find((item: any) => (item.customKey || item.cartKey || item.id) === editingItemKey);
       if (found) originalQty = found.quantity || 1;
+      editedLine = found || null;
       removeFromCart(editingItemKey);
       setEditingItemKey(null);
     }
 
     // Récompense fidélité (menu offert) : la ligne garde le palier et les points à débiter
-    const rewardFields = (effectiveProduct as any).isReward === true ? {
+    // Ligne cadeau modifiée : on reprend la ligne d'origine (un cadeau appli ou borne reste non débité ici)
+    const isRewardLine = (l: any) => l && (l.isReward === true || l.is_reward === true || l.product?.isReward === true);
+    const rewardSrc: any = isRewardLine(editedLine) ? editedLine : ((effectiveProduct as any).isReward === true ? effectiveProduct : null);
+    const rewardFormule = rewardSrc?.formule ?? (effectiveProduct as any).formule;
+    const rewardFields = rewardSrc ? {
       isReward: true,
-      caisseReward: true,
-      rewardPoints: (effectiveProduct as any).rewardPoints,
-      tierId: (effectiveProduct as any).tierId,
-      formule: (effectiveProduct as any).formule,
-      is_menu: (effectiveProduct as any).formule === 'menu',
+      // Nouveau cadeau choisi à la caisse : toujours débité ici ; ligne modifiée : garde son origine
+      caisseReward: rewardSrc === editedLine ? editedLine.caisseReward === true : true,
+      ...(rewardSrc.rewardDebited === true ? { rewardDebited: true } : {}),
+      rewardPoints: rewardSrc.rewardPoints ?? rewardSrc.reward_points,
+      tierId: rewardSrc.tierId ?? rewardSrc.tier_id,
+      formule: rewardFormule,
+      is_menu: rewardFormule === 'menu',
     } : {};
 
     addToCart({
@@ -2452,6 +2477,7 @@ const Caisse = () => {
 
       let savedOnline = false;
       let savedOrderId: any = loadedOrderId || null;
+      let loyaltyLinked = false;
       try {
         if (loadedOrderId) {
           // Commande rouverte : elle doit être encore à encaisser (pas payée ailleurs, pas annulée)
@@ -2480,10 +2506,7 @@ const Caisse = () => {
           };
 
           updateData.comment = orderPayload.comment;
-          if (loyaltyClientRef.current) {
-            const { data: owner } = await supabase.from('orders').select('user_id').eq('id', loadedOrderId).maybeSingle();
-            if (!owner?.user_id) await attachLoyaltyClient(updateData, activeRestoId);
-          }
+          loyaltyLinked = await attachLoyaltyToLoaded(updateData, loadedOrderId, activeRestoId);
           if (effectiveClient?.name) updateData.customer_name = effectiveClient.name;
           if (effectiveClient?.phone) updateData.customer_phone = effectiveClient.phone;
           if (effectiveClient?.address) {
@@ -2512,7 +2535,7 @@ const Caisse = () => {
           if (orderData?.order_number) targetOrderNumber = orderData.order_number;
         } else {
           const { offline_id, is_update, target_id, order_number, ...insertPayload } = orderPayload;
-          await attachLoyaltyClient(insertPayload, activeRestoId);
+          loyaltyLinked = await attachLoyaltyClient(insertPayload, activeRestoId);
 
           const { data: insertedOrder, error } = await supabase
             .from('orders')
@@ -2529,7 +2552,7 @@ const Caisse = () => {
           }
         }
 
-        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment);
+        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment, loyaltyLinked);
         customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine` : `Encaissé ${recordedTotal.toFixed(2)}€${discount ? ` (remise -${discountAmount.toFixed(2)}€)` : ''}`, "success");
         if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
 
@@ -2766,6 +2789,7 @@ const Caisse = () => {
 
       let savedOnline = false;
       let savedOrderId: any = loadedOrderId || null;
+      let loyaltyLinked = false;
       try {
         if (loadedOrderId) {
           // Commande rouverte : jamais repasser « non payée » une commande encaissée ou annulée ailleurs
@@ -2795,10 +2819,7 @@ const Caisse = () => {
           };
 
           updateData.comment = orderPayload.comment;
-          if (loyaltyClientRef.current) {
-            const { data: owner } = await supabase.from('orders').select('user_id').eq('id', loadedOrderId).maybeSingle();
-            if (!owner?.user_id) await attachLoyaltyClient(updateData, activeRestoId);
-          }
+          loyaltyLinked = await attachLoyaltyToLoaded(updateData, loadedOrderId, activeRestoId);
           if (effectiveClient?.name) updateData.customer_name = effectiveClient.name;
           if (effectiveClient?.phone) updateData.customer_phone = effectiveClient.phone;
           if (effectiveClient?.address) {
@@ -2817,7 +2838,7 @@ const Caisse = () => {
           if (orderData?.order_number) targetOrderNumber = orderData.order_number;
         } else {
           const { offline_id, is_update, target_id, order_number, ...insertPayload } = orderPayload;
-          await attachLoyaltyClient(insertPayload, activeRestoId);
+          loyaltyLinked = await attachLoyaltyClient(insertPayload, activeRestoId);
 
           const { data: insertedOrder, error } = await supabase
             .from('orders')
@@ -2833,7 +2854,7 @@ const Caisse = () => {
           }
         }
 
-        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment);
+        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment, loyaltyLinked);
         customToast(
           deliveryPay
             ? `Livraison envoyée : ${deliveryPay.method} à encaisser par le livreur (${finalTotal.toFixed(2)}€)`
