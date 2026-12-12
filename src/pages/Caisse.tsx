@@ -29,8 +29,10 @@ import {
   UserRound, CalendarDays, LayoutDashboard, AlertTriangle,
   CreditCard, Banknote, CheckCircle2, Store, ArchiveRestore,
   Calculator, Hourglass, Plus, RotateCcw, RotateCw, CircleHelp,
-  X, Check, Equal, Receipt, ArrowLeftRight, Loader2, Gift, Tag, MoreHorizontal, MessageSquare, Ticket
+  X, Check, Equal, Receipt, ArrowLeftRight, Loader2, Gift, Tag, MoreHorizontal, MessageSquare, Ticket, Star
 } from 'lucide-react';
+import { LoyaltyClientSheet } from '@/components/LoyaltyClientSheet';
+import { ensureStoreProfile, buildRewardLine, debitSaleRewards, type LoyaltyClient } from '@/lib/loyaltyClient';
 
 // Composants
 import ProductCard from '@/features/menu/components/ProductCard';
@@ -953,6 +955,11 @@ const Caisse = () => {
   const [isDeliveryPayOpen, setIsDeliveryPayOpen] = useState(false);
   const [clientInfo, setClientInfo] = useState<{name: string, phone: string, address: string, additionalInfo: string, fee: number} | null>(null);
   const clientInfoRef = useRef<any>(null);
+  // Client fidèle rattaché à la vente : la base lui crédite les points à l'encaissement
+  const [loyaltyClient, setLoyaltyClientState] = useState<LoyaltyClient | null>(null);
+  const loyaltyClientRef = useRef<LoyaltyClient | null>(null);
+  const [isLoyaltyOpen, setIsLoyaltyOpen] = useState(false);
+  const setLoyaltyClient = (c: LoyaltyClient | null) => { loyaltyClientRef.current = c; setLoyaltyClientState(c); };
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
 
   const [editingItemKey, setEditingItemKey] = useState<string | null>(null);
@@ -1010,6 +1017,51 @@ const Caisse = () => {
 
   const subtotal = cartState.items.reduce((total, item) => total + getItemTotal(item, optionGroupMapping), 0);
   const cartItemCount = cartState.items.reduce((sum, item) => sum + (item.quantity || 1), 0);
+
+  // Récompenses offertes à la caisse (celles d'une commande appli ou borne sont déjà débitées)
+  const caisseRewardPoints = (items: any[]) => (items || []).reduce((sum: number, it: any) =>
+    it?.caisseReward === true ? sum + (Number(it.rewardPoints) || 0) * (Number(it.quantity) || 1) : sum, 0);
+  const rewardPointsInTicket = caisseRewardPoints(cartState.items);
+
+  // Ticket vidé (vente enregistrée, ticket annulé) : le client fidèle repart avec
+  const prevLoyaltyCartCountRef = useRef(cartItemCount);
+  useEffect(() => {
+    if (prevLoyaltyCartCountRef.current > 0 && cartItemCount === 0) setLoyaltyClient(null);
+    prevLoyaltyCartCountRef.current = cartItemCount;
+  }, [cartItemCount]);
+
+  /** Rattache le client fidèle à la commande (fiche du magasin créée si besoin) */
+  const attachLoyaltyClient = async (target: any, restoId: string) => {
+    const c = loyaltyClientRef.current;
+    if (!c) return;
+    if (await ensureStoreProfile(c.id, restoId)) {
+      target.user_id = c.id;
+      target.profile_id = c.id;
+    } else {
+      customToast("Client fidèle non rattaché : fiche introuvable", "error");
+    }
+  };
+
+  /** Débit des récompenses offertes à la caisse, relié à la commande */
+  const debitLoyaltyRewards = async (orderId: any, orderNumber: string, restoId: string, items: any[], comment: string | null) => {
+    const c = loyaltyClientRef.current;
+    const pts = caisseRewardPoints(items);
+    if (!c || !orderId || pts <= 0) return;
+    const alert = await debitSaleRewards(c.id, pts, restoId, orderId, orderNumber);
+    if (alert) {
+      customToast("Points fidélité non débités", "error");
+      await supabase.from('orders').update({ comment: [alert, comment].filter(Boolean).join(' ') }).eq('id', orderId).then(() => {}, () => {});
+    }
+  };
+
+  const unlinkLoyaltyClient = () => {
+    // Sans client, plus de récompense offerte
+    cartState.items.forEach((it: any) => {
+      if (it?.caisseReward === true) removeFromCart(it.customKey || it.cartKey || it.id);
+    });
+    setLoyaltyClient(null);
+    setIsLoyaltyOpen(false);
+  };
 
   // Commentaire du ticket (bandeau sous les articles) → colonne « comment » de la commande
   const [ticketComment, setTicketComment] = useState('');
@@ -2102,7 +2154,18 @@ const Caisse = () => {
       setEditingItemKey(null);
     }
 
+    // Récompense fidélité (menu offert) : la ligne garde le palier et les points à débiter
+    const rewardFields = (effectiveProduct as any).isReward === true ? {
+      isReward: true,
+      caisseReward: true,
+      rewardPoints: (effectiveProduct as any).rewardPoints,
+      tierId: (effectiveProduct as any).tierId,
+      formule: (effectiveProduct as any).formule,
+      is_menu: (effectiveProduct as any).formule === 'menu',
+    } : {};
+
     addToCart({
+      ...rewardFields,
       id: uniqueCartKey,
       product: effectiveProduct,
       isSolo: effectiveProduct.isSolo === true,
@@ -2316,6 +2379,11 @@ const Caisse = () => {
         session_id: sessionId 
       };
 
+      if (!isOnline && caisseRewardPoints(cartState.items) > 0) {
+        customToast("Récompenses fidélité impossibles hors ligne", "error");
+        return;
+      }
+      if (!isOnline && loyaltyClientRef.current) customToast("Hors ligne : points fidélité non crédités", "error");
       if (!isOnline) {
         if ((window as any).electronAPI?.saveOfflineOrder) {
           const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
@@ -2383,6 +2451,7 @@ const Caisse = () => {
       };
 
       let savedOnline = false;
+      let savedOrderId: any = loadedOrderId || null;
       try {
         if (loadedOrderId) {
           // Commande rouverte : elle doit être encore à encaisser (pas payée ailleurs, pas annulée)
@@ -2411,6 +2480,10 @@ const Caisse = () => {
           };
 
           updateData.comment = orderPayload.comment;
+          if (loyaltyClientRef.current) {
+            const { data: owner } = await supabase.from('orders').select('user_id').eq('id', loadedOrderId).maybeSingle();
+            if (!owner?.user_id) await attachLoyaltyClient(updateData, activeRestoId);
+          }
           if (effectiveClient?.name) updateData.customer_name = effectiveClient.name;
           if (effectiveClient?.phone) updateData.customer_phone = effectiveClient.phone;
           if (effectiveClient?.address) {
@@ -2439,6 +2512,7 @@ const Caisse = () => {
           if (orderData?.order_number) targetOrderNumber = orderData.order_number;
         } else {
           const { offline_id, is_update, target_id, order_number, ...insertPayload } = orderPayload;
+          await attachLoyaltyClient(insertPayload, activeRestoId);
 
           const { data: insertedOrder, error } = await supabase
             .from('orders')
@@ -2448,12 +2522,14 @@ const Caisse = () => {
 
           if (error) throw error;
           savedOnline = true;
+          savedOrderId = insertedOrder?.id ?? null;
           clearCharge(paymentKey);
           if (insertedOrder?.order_number) {
             targetOrderNumber = insertedOrder.order_number;
           }
         }
 
+        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment);
         customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine` : `Encaissé ${recordedTotal.toFixed(2)}€${discount ? ` (remise -${discountAmount.toFixed(2)}€)` : ''}`, "success");
         if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
 
@@ -2660,6 +2736,11 @@ const Caisse = () => {
         }
       };
 
+      if (!isOnline && caisseRewardPoints(cartState.items) > 0) {
+        customToast("Récompenses fidélité impossibles hors ligne", "error");
+        return;
+      }
+      if (!isOnline && loyaltyClientRef.current) customToast("Hors ligne : points fidélité non crédités", "error");
       if (!isOnline) {
         if ((window as any).electronAPI?.saveOfflineOrder) {
           const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
@@ -2684,6 +2765,7 @@ const Caisse = () => {
       }
 
       let savedOnline = false;
+      let savedOrderId: any = loadedOrderId || null;
       try {
         if (loadedOrderId) {
           // Commande rouverte : jamais repasser « non payée » une commande encaissée ou annulée ailleurs
@@ -2713,6 +2795,10 @@ const Caisse = () => {
           };
 
           updateData.comment = orderPayload.comment;
+          if (loyaltyClientRef.current) {
+            const { data: owner } = await supabase.from('orders').select('user_id').eq('id', loadedOrderId).maybeSingle();
+            if (!owner?.user_id) await attachLoyaltyClient(updateData, activeRestoId);
+          }
           if (effectiveClient?.name) updateData.customer_name = effectiveClient.name;
           if (effectiveClient?.phone) updateData.customer_phone = effectiveClient.phone;
           if (effectiveClient?.address) {
@@ -2731,6 +2817,7 @@ const Caisse = () => {
           if (orderData?.order_number) targetOrderNumber = orderData.order_number;
         } else {
           const { offline_id, is_update, target_id, order_number, ...insertPayload } = orderPayload;
+          await attachLoyaltyClient(insertPayload, activeRestoId);
 
           const { data: insertedOrder, error } = await supabase
             .from('orders')
@@ -2740,11 +2827,13 @@ const Caisse = () => {
 
           if (error) throw error;
           savedOnline = true;
+          savedOrderId = insertedOrder?.id ?? null;
           if (insertedOrder?.order_number) {
             targetOrderNumber = insertedOrder.order_number;
           }
         }
 
+        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment);
         customToast(
           deliveryPay
             ? `Livraison envoyée : ${deliveryPay.method} à encaisser par le livreur (${finalTotal.toFixed(2)}€)`
@@ -3007,6 +3096,12 @@ const Caisse = () => {
             </span>
           </div>
 
+          {loyaltyClient && (
+            <button onClick={() => setIsLoyaltyOpen(true)} className="px-3 py-2 border-b border-gray-100 bg-white flex items-center justify-between text-left cursor-pointer hover:bg-gray-50 flex-shrink-0">
+              <span className="text-[13px] font-bold text-gray-800 truncate">{loyaltyClient.name}</span>
+              <span className="text-[12px] font-semibold text-gray-500 tabular-nums flex-shrink-0">{Math.max(0, loyaltyClient.points - rewardPointsInTicket)} pts</span>
+            </button>
+          )}
           <div className="flex-1 overflow-y-auto p-2 space-y-1.5 bg-gray-50/50 custom-scrollbar">
             {cartState.items.map((item: any, index: number) => {
               const itemKey = item.customKey || item.cartKey || item.id || String(item.product?.id);
@@ -3227,6 +3322,7 @@ const Caisse = () => {
                 )}
               </AnimatePresence>
             </button>
+            <button onClick={() => setIsLoyaltyOpen(true)} className={rightBarBtnClass} style={{ color: loyaltyClient ? '#16a34a' : themeColors.primary }} title="Client fidèle" aria-label="Client fidèle"><Star size={24} fill={loyaltyClient ? 'currentColor' : 'none'} /></button>
             <button onClick={() => setIsHistoryOpen(true)} className={rightBarBtnClass} style={{ color: themeColors.primary }}><History size={24} /></button>
             <button onClick={async () => { if (await requirePermission('tiroir')) { logAction('tiroir'); openCashDrawer(false); } }} className={rightBarBtnClass} style={{ color: themeColors.primary }} title="Ouvrir le tiroir caisse"><ArchiveRestore size={24} /></button>
             
@@ -3253,6 +3349,35 @@ const Caisse = () => {
         </div>
 
       </div>
+
+      <LoyaltyClientSheet
+        open={isLoyaltyOpen}
+        restoId={getActiveRestaurantId() || ''}
+        client={loyaltyClient}
+        pointsInCart={rewardPointsInTicket}
+        onClose={() => setIsLoyaltyOpen(false)}
+        onLink={(c) => setLoyaltyClient(c)}
+        onUnlink={unlinkLoyaltyClient}
+        onAddReward={(choice, product) => {
+          // Menu offert : la fenêtre d'options s'ouvre en menu (boisson, accompagnement…), produit à 0 €
+          const full: any = product.formule === 'menu'
+            ? (menuData || []).find((p: any) => String(extractRealProductId(p.id)) === String(product.id))
+            : null;
+          if (full) {
+            setIsLoyaltyOpen(false);
+            setSelectedProduct({
+              ...full,
+              isReward: true, rewardPoints: choice.points, tierId: choice.tierId, caisseReward: true,
+              formule: 'menu', isSolo: false, is_solo: false,
+            } as any);
+            setInitialSelections(null);
+            setOptionsModalSeq(n => n + 1); setIsOptionsModalOpen(true);
+            return;
+          }
+          addToCart({ ...buildRewardLine(choice, product), caisseReward: true } as any);
+          customToast(`${product.name} offert (−${choice.points} pts)`, 'success');
+        }}
+      />
 
       {isDeliveryModalOpen && (
         <DeliveryModalCaisse 

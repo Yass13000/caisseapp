@@ -747,6 +747,8 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
   }, [product?.id, initialSelections]); 
 
   const handleToggleSoloMode = (soloState: boolean) => {
+    // Récompense fidélité : seul ou menu est fixé par le palier
+    if (product?.isReward === true) return;
     setIsSoloMode(soloState);
     isSoloModeRef.current = soloState;
 
@@ -974,7 +976,8 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
 
         const finalName = formatProductName(product.name, currentSolo, currentCatMenu);
         const originalCatalogPrice = Number(product.original_base_price ?? product.base_price ?? product.product?.price ?? product.price ?? 0);
-        const finalBasePrice = calculateBasePrice(originalCatalogPrice, currentSolo, currentDefType, currentDiscount);
+        // Récompense fidélité : le produit (seul ou menu) est offert, seules les options payantes restent dues
+        const finalBasePrice = product?.isReward === true ? 0 : calculateBasePrice(originalCatalogPrice, currentSolo, currentDefType, currentDiscount);
 
         const { options: _oldOpt, selectedOptions: _oldSelOpt, flatOptions: _oldFlatOpt, selectedSubOptions: _oldSubOpt, ...cleanProductBase } = product;
 
@@ -1262,7 +1265,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
 
   const total = useMemo(() => {
     const originalCatalogPrice = Number(product.original_base_price ?? product.base_price ?? product.product?.price ?? product.price ?? 0);
-    const basePrice = calculateBasePrice(originalCatalogPrice, isSoloMode, defaultType, soloDiscount);
+    const basePrice = product?.isReward === true ? 0 : calculateBasePrice(originalCatalogPrice, isSoloMode, defaultType, soloDiscount);
     
     let t = basePrice;
     const parentOptionIds = new Set(allSubGroups.map(parentKeyOfGroup));
