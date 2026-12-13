@@ -206,6 +206,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [unpaidChoice, setUnpaidChoice] = useState<Record<string, 'cash' | 'card'>>({});
   const [isSettling, setIsSettling] = useState(false);
   const [confirmSettleDriver, setConfirmSettleDriver] = useState<DriverProfile | null>(null);
+  const [confirmNoOpenSession, setConfirmNoOpenSession] = useState(false);
   const [settleError, setSettleError] = useState<string | null>(null);
   const settlingRef = useRef(false);
 
@@ -269,14 +270,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
     (profilesList || []).forEach((p: any) => {
       if (!p?.id) return;
+      const roleLower = String(p.role || '').toLowerCase().trim();
+      const activeDriver = p.is_driver === true || roleLower === 'driver' || roleLower === 'livreur';
       map.set(String(p.id), {
         id: String(p.id),
         customer_name: p.customer_name || p.email || 'Livreur',
         email: p.email || null,
         phone: p.phone || null,
         role: p.role || 'driver',
-        is_driver: true,
-        is_driver_online: p.is_driver_online === true,
+        is_driver: activeDriver,
+        is_driver_online: activeDriver && p.is_driver_online === true,
         latitude: p.latitude ?? null,
         longitude: p.longitude ?? null,
         heading: p.heading ?? null,
@@ -361,8 +364,35 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         setDefaultPrepTime(Number(rRes.data.prep_time_delivery));
       }
 
-      setDrivers(mergeDriversAndLocations(pRes.data || [], lRes.data || []));
-      setOrders((oRes.data as DeliveryOrder[]) || []);
+      const loadedOrders = (oRes.data as DeliveryOrder[]) || [];
+      let allProfiles = [...(pRes.data || [])];
+
+      // Inclure aussi les livreurs désactivés/retirés qui ont encore des courses en route ou non soldées
+      const knownDriverIds = new Set(allProfiles.map((p: any) => String(p.id)));
+      const orphanDriverIds = [...new Set(
+        loadedOrders
+          .filter(o => o.driver_id && (isEnRoute(o) || (isDelivered(o) && !o.is_settled)))
+          .map(o => String(o.driver_id))
+      )].filter(id => !knownDriverIds.has(id));
+
+      if (orphanDriverIds.length > 0) {
+        const { data: orphanProfiles } = await supabase
+          .from('profiles')
+          .select('id, customer_name, email, phone, role, is_driver, is_driver_online, cash_float')
+          .eq('restaurant_id', activeRestoId)
+          .in('id', orphanDriverIds);
+        const foundIds = new Set((orphanProfiles || []).map((p: any) => String(p.id)));
+        allProfiles = [
+          ...allProfiles,
+          ...(orphanProfiles || []),
+          ...orphanDriverIds
+            .filter(id => !foundIds.has(id))
+            .map(id => ({ id, customer_name: 'Ancien livreur', email: null, phone: null, role: 'client', is_driver: false, is_driver_online: false, cash_float: 0 })),
+        ];
+      }
+
+      setDrivers(mergeDriversAndLocations(allProfiles, lRes.data || []));
+      setOrders(loadedOrders);
       setPastShifts((shiftRes.data as DriverShiftHistory[]) || []);
     } catch (err) {
       console.error('Erreur chargement Dispatch :', err);
@@ -549,9 +579,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       .sort((a, b) => getTargetMs(a.orders[0], defaultPrepTime) - getTargetMs(b.orders[0], defaultPrepTime));
   }, [enRouteFiltered, drivers, defaultPrepTime]);
 
-  // Assignation : UNIQUEMENT les livreurs en ligne, les plus libres d'abord
+  // Assignation : UNIQUEMENT les livreurs actifs et en ligne, les plus libres d'abord
   const driversForPicker = useMemo(() => drivers
-    .filter(d => d.is_driver_online)
+    .filter(d => d.is_driver && d.is_driver_online)
     .sort((a, b) => (driverLoad[a.id] || 0) - (driverLoad[b.id] || 0)), [drivers, driverLoad]);
 
   const onlineDrivers = useMemo(() => drivers.filter(d => d.is_driver_online), [drivers]);
@@ -796,7 +826,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     return true;
   };
 
-  const handleRequestSettle = (driver: DriverProfile) => {
+  const handleRequestSettle = async (driver: DriverProfile) => {
     if (settlingRef.current) return;
     setSettleError(null);
     const fin = getFinancials(driver.id);
@@ -807,12 +837,19 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       toast.error(msg, { duration: 6000 });
       return;
     }
+    if (fin.unpaid.length > 0) {
+      const sessionId = await findOpenSessionId();
+      setConfirmNoOpenSession(!sessionId);
+    } else {
+      setConfirmNoOpenSession(false);
+    }
     setConfirmSettleDriver(driver);
   };
 
   const handleSettleAndLogout = async (driver: DriverProfile) => {
     if (settlingRef.current) return;
     setConfirmSettleDriver(null);
+    setConfirmNoOpenSession(false);
     setSettleError(null);
     const fin = getFinancials(driver.id);
     const driverName = driver.customer_name || driver.email || 'Livreur';
@@ -827,58 +864,91 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     settlingRef.current = true;
     setIsSettling(true);
     const nowIso = new Date().toISOString();
-    const collectedAmt = receivedCashStr.trim() !== '' ? (parseFloat(receivedCashStr) || 0) : fin.due;
+    const parsedReceived = parseFloat(receivedCashStr.replace(',', '.'));
+    const collectedAmt = receivedCashStr.trim() !== '' && !isNaN(parsedReceived) ? parsedReceived : fin.due;
+    const deliveredIds = fin.delivered.map(o => o.id);
+    let settledOrderIds: (string | number)[] = [];
+
+    const rollbackSettledOrders = async () => {
+      if (settledOrderIds.length === 0) return;
+      try {
+        await supabase
+          .from('orders')
+          .update({ is_settled: false, settled_at: null })
+          .in('id', settledOrderIds)
+          .eq('restaurant_id', activeRestoId);
+      } catch (rbErr) {
+        console.error('Rollback is_settled échoué :', rbErr);
+      }
+    };
 
     try {
-      // 1. Les commandes non payées passent en payées (dans la session de caisse ouverte → rapport Z)
+      // 1. Les commandes non payées passent en payées (rattachées à la session ouverte si elle existe,
+      //    sinon encaissées hors session ouverte pour ne pas bloquer une clôture après minuit/Z)
       if (fin.unpaid.length > 0) {
         const sessionId = await findOpenSessionId();
-        if (!sessionId) {
-          const msg = "Ouvrez une session de caisse d'abord pour encaisser les commandes non payées";
-          setSettleError(msg);
-          toast.error(msg, { duration: 6000 });
-          return;
-        }
         for (const o of fin.unpaid) {
           const isCash = (unpaidChoice[String(o.id)] ?? defaultUnpaidChoice(o)) === 'cash';
-          const { error } = await supabase.from('orders').update({
+          const payPatch: Record<string, any> = {
             is_paid: true,
             payment_status: 'paid',
             payment_method: isCash ? 'Espèces' : 'Carte bancaire',
             cash_amount: isCash ? orderTotal(o) : 0,
-            session_id: sessionId
-          }).eq('id', o.id).not('is_paid', 'is', true); // déjà encaissée ailleurs : son paiement est gardé
+          };
+          if (sessionId) payPatch.session_id = sessionId;
+          const { error } = await supabase
+            .from('orders')
+            .update(payPatch)
+            .eq('id', o.id)
+            .eq('restaurant_id', activeRestoId)
+            .not('is_paid', 'is', true); // déjà encaissée ailleurs : son paiement est gardé
           if (error) throw error;
         }
       }
 
-      // Les totaux du service d'abord, les courses soldées en dernier : si une étape échoue,
-      // recommencer la clôture reprend avec les mêmes chiffres (rien n'est remis à zéro)
-      // 2. Fin de service
+      // 2. Courses soldées d'abord (avant de remettre la sacoche à 0 €) : si la base refuse,
+      //    la sacoche et le service restent intacts.
+      if (deliveredIds.length > 0) {
+        const { data: settledRows, error: settleOrdersErr } = await supabase
+          .from('orders')
+          .update({ is_settled: true, settled_at: nowIso })
+          .in('id', deliveredIds)
+          .eq('restaurant_id', activeRestoId)
+          .select('id');
+        if (settleOrdersErr) throw settleOrdersErr;
+        settledOrderIds = (settledRows || []).map((r: any) => r.id);
+        if (settledOrderIds.length < deliveredIds.length) {
+          await rollbackSettledOrders();
+          throw new Error(`Clôture annulée : seulement ${settledOrderIds.length}/${deliveredIds.length} course(s) soldée(s) en base`);
+        }
+      }
+
+      // 3. Fin de service (shift)
       const { error: shiftErr } = await supabase
         .from('driver_shifts')
         .update({ is_active: false, ended_at: nowIso, total_deliveries: fin.count, total_cash_collected: fin.cash })
         .eq('restaurant_id', activeRestoId)
         .eq('driver_id', driver.id)
         .eq('is_active', true);
-      if (shiftErr) throw shiftErr;
+      if (shiftErr) {
+        await rollbackSettledOrders();
+        throw shiftErr;
+      }
 
+      // 4. Profil livreur hors ligne + sacoche à 0 € (toléré si ancien livreur sans fiche locale)
       const { data: updatedProf, error: profileErr } = await supabase
         .from('profiles')
         .update({ is_driver_online: false, cash_float: 0 })
         .eq('id', driver.id)
         .eq('restaurant_id', activeRestoId)
         .select('id');
-      if (profileErr) throw profileErr;
-      if (!updatedProf || updatedProf.length === 0) {
-        throw new Error('Mise hors ligne refusée par la base (badge caisse ?)');
+      if (profileErr) {
+        await rollbackSettledOrders();
+        throw profileErr;
       }
-
-      // 3. Courses soldées
-      const deliveredIds = fin.delivered.map(o => o.id);
-      if (deliveredIds.length > 0) {
-        const { error } = await supabase.from('orders').update({ is_settled: true, settled_at: nowIso }).in('id', deliveredIds);
-        if (error) throw error;
+      if (driver.is_driver && (!updatedProf || updatedProf.length === 0)) {
+        await rollbackSettledOrders();
+        throw new Error('Mise hors ligne refusée par la base (badge caisse ?)');
       }
 
       setOrders(prev => prev.map(o => deliveredIds.includes(o.id) ? { ...o, is_settled: true, settled_at: nowIso } : o));
@@ -992,7 +1062,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     `h-7 px-2.5 rounded-none text-[10.5px] font-black uppercase ${active ? 'bg-slate-600 text-white' : 'text-slate-400 hover:text-white'}`;
 
   const settleFin = selectedDriverForSettlement ? getFinancials(selectedDriverForSettlement.id) : null;
-  const receivedNum = parseFloat(receivedCashStr);
+  const receivedNum = parseFloat(receivedCashStr.replace(',', '.'));
   const changeDue = settleFin && !isNaN(receivedNum) ? Math.max(0, receivedNum - settleFin.due) : 0;
   const missingCash = settleFin && !isNaN(receivedNum) && receivedCashStr.trim() !== '' ? Math.max(0, settleFin.due - receivedNum) : 0;
 
@@ -1634,6 +1704,11 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                 <p className="text-sm font-bold text-slate-200 text-center">
                   Encaisser <span className="text-white font-black tabular-nums">{money(cFin.due)}</span> et passer <span className="text-white font-black">{cName}</span> hors ligne ?
                 </p>
+                {confirmNoOpenSession && cFin.unpaid.length > 0 && (
+                  <div className="p-2.5 bg-amber-500/15 border border-amber-500/60 text-amber-200 text-xs font-bold leading-snug">
+                    Aucune session de caisse ouverte : les {cFin.unpaid.length} commande(s) non payée(s) seront encaissées hors Z ouvert (clôture après minuit).
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
