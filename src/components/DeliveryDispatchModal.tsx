@@ -760,10 +760,15 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     if (mode === 'set' && newFloat === before) { setDriverForCashReload(null); return; }
     setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: newFloat } : d));
     setDriverForCashReload(null);
-    const { error } = await supabase.from('profiles').update({ cash_float: newFloat }).eq('id', driver.id);
-    if (error) {
+    const { data: updatedProf, error } = await supabase
+      .from('profiles')
+      .update({ cash_float: newFloat })
+      .eq('id', driver.id)
+      .eq('restaurant_id', activeRestoId)
+      .select('id');
+    if (error || !updatedProf || updatedProf.length === 0) {
       setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: before } : d));
-      toast.error('Échec, réessayez');
+      toast.error(error ? 'Échec, réessayez' : 'Sacoche non enregistrée (vérifiez le badge de la caisse)');
       return;
     }
     sendSignal('livreurs');
@@ -837,11 +842,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         .eq('is_active', true);
       if (shiftErr) throw shiftErr;
 
-      const { error: profileErr } = await supabase
+      const { data: updatedProf, error: profileErr } = await supabase
         .from('profiles')
         .update({ is_driver_online: false, cash_float: 0 })
-        .eq('id', driver.id);
+        .eq('id', driver.id)
+        .eq('restaurant_id', activeRestoId)
+        .select('id');
       if (profileErr) throw profileErr;
+      if (!updatedProf || updatedProf.length === 0) {
+        throw new Error('Mise hors ligne refusée par la base (badge caisse ?)');
+      }
 
       // 3. Courses soldées
       const deliveredIds = fin.delivered.map(o => o.id);
