@@ -205,6 +205,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [receivedCashStr, setReceivedCashStr] = useState<string>('');
   const [unpaidChoice, setUnpaidChoice] = useState<Record<string, 'cash' | 'card'>>({});
   const [isSettling, setIsSettling] = useState(false);
+  const [confirmSettleDriver, setConfirmSettleDriver] = useState<DriverProfile | null>(null);
+  const [settleError, setSettleError] = useState<string | null>(null);
   const settlingRef = useRef(false);
 
   // Cache d'adresses réelles des livreurs (géocodage inverse : lat,lng -> rue)
@@ -794,16 +796,33 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     return true;
   };
 
+  const handleRequestSettle = (driver: DriverProfile) => {
+    if (settlingRef.current) return;
+    setSettleError(null);
+    const fin = getFinancials(driver.id);
+    const driverName = driver.customer_name || driver.email || 'Livreur';
+    if (fin.inTransitCount > 0) {
+      const msg = `${driverName} : ${fin.inTransitCount} course(s) en route`;
+      setSettleError(msg);
+      toast.error(msg, { duration: 6000 });
+      return;
+    }
+    setConfirmSettleDriver(driver);
+  };
+
   const handleSettleAndLogout = async (driver: DriverProfile) => {
     if (settlingRef.current) return;
+    setConfirmSettleDriver(null);
+    setSettleError(null);
     const fin = getFinancials(driver.id);
     const driverName = driver.customer_name || driver.email || 'Livreur';
 
     if (fin.inTransitCount > 0) {
-      toast.error(`${driverName} : ${fin.inTransitCount} course(s) en route`);
+      const msg = `${driverName} : ${fin.inTransitCount} course(s) en route`;
+      setSettleError(msg);
+      toast.error(msg, { duration: 6000 });
       return;
     }
-    if (!window.confirm(`Encaisser ${money(fin.due)} et clôturer ${driverName} ?`)) return;
 
     settlingRef.current = true;
     setIsSettling(true);
@@ -815,7 +834,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       if (fin.unpaid.length > 0) {
         const sessionId = await findOpenSessionId();
         if (!sessionId) {
-          toast.error("Ouvrez la caisse d'abord");
+          const msg = "Ouvrez une session de caisse d'abord pour encaisser les commandes non payées";
+          setSettleError(msg);
+          toast.error(msg, { duration: 6000 });
           return;
         }
         for (const o of fin.unpaid) {
@@ -887,13 +908,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       });
 
       toast.success(`${driverName} clôturé`);
+      setSettleError(null);
       setSelectedDriverIdForSettlement(null);
       setReceivedCashStr('');
       setUnpaidChoice({});
       loadInitialData();
     } catch (err: any) {
       console.error('Erreur clôture livreur :', err);
-      toast.error(`Erreur clôture${err?.message ? ` : ${err.message}` : ''}`);
+      const msg = `Erreur clôture${err?.message ? ` : ${err.message}` : ''}`;
+      setSettleError(msg);
+      toast.error(msg, { duration: 6000 });
       loadInitialData();
     } finally {
       settlingRef.current = false;
@@ -957,6 +981,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     setSelectedDriverIdForSettlement(id);
     setReceivedCashStr('');
     setUnpaidChoice({});
+    setSettleError(null);
   };
 
   // ── RENDU ──
@@ -1449,8 +1474,20 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     </div>
                   </div>
 
+                  {settleError && (
+                    <div className="px-3 py-2 bg-red-600/95 text-white text-xs font-black flex items-center justify-between gap-2 shrink-0">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{settleError}</span>
+                      </span>
+                      <button type="button" onClick={() => setSettleError(null)} className="shrink-0 p-0.5 hover:bg-red-700">
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
                   <button
-                    onClick={() => handleSettleAndLogout(selectedDriverForSettlement)}
+                    onClick={() => handleRequestSettle(selectedDriverForSettlement)}
                     disabled={settleFin.inTransitCount > 0 || isSettling}
                     className={`w-full h-14 shrink-0 font-black text-sm uppercase flex items-center justify-center gap-2 active:scale-[0.99] transition-all ${settleFin.inTransitCount > 0 || isSettling ? 'bg-slate-700 text-slate-400 cursor-not-allowed' : 'bg-[#04B855] hover:bg-[#039d48] text-white'}`}
                   >
@@ -1581,6 +1618,43 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           </div>
         </div>
       )}
+
+      {/* ── MODALE CONFIRMATION CLÔTURE LIVREUR (remplace window.confirm bloqué en kiosque/PWA) ── */}
+      {confirmSettleDriver && (() => {
+        const cFin = getFinancials(confirmSettleDriver.id);
+        const cName = confirmSettleDriver.customer_name || confirmSettleDriver.email || 'Livreur';
+        return (
+          <div className="fixed inset-0 z-[999999] bg-black/75 flex items-center justify-center p-4" onClick={() => setConfirmSettleDriver(null)}>
+            <div className="bg-slate-900 border-2 border-[#04B855] w-full max-w-sm shadow-2xl" onClick={e => e.stopPropagation()}>
+              <div className="px-3 h-11 bg-[#04B855] text-white flex justify-between items-center font-black text-sm uppercase">
+                <span>Clôturer {cName}</span>
+                <button type="button" onClick={() => setConfirmSettleDriver(null)}><X className="w-5 h-5" /></button>
+              </div>
+              <div className="p-4 space-y-4">
+                <p className="text-sm font-bold text-slate-200 text-center">
+                  Encaisser <span className="text-white font-black tabular-nums">{money(cFin.due)}</span> et passer <span className="text-white font-black">{cName}</span> hors ligne ?
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSettleDriver(null)}
+                    className="h-12 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black text-xs uppercase active:scale-95"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSettleAndLogout(confirmSettleDriver)}
+                    className="h-12 bg-[#04B855] hover:bg-[#039d48] text-white font-black text-xs uppercase active:scale-95"
+                  >
+                    Confirmer
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );
