@@ -9,6 +9,13 @@ import { getLoyaltyScope } from '@/lib/loyaltyPoints';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { NumPadInput } from '@/components/NumPadInput';
 
+const CLIENT_PROFILE_COLUMNS = 'id, restaurant_id, customer_name, first_name, last_name, phone, email, address, address_complement, blocked, created_at';
+const CONFIG_CACHE_TTL_MS = 10 * 60 * 1000;
+const CLIENTS_CACHE_TTL_MS = 2 * 60 * 1000;
+
+const deliveryConfigCache = new Map<string, { at: number; coords: { lat: number; lng: number } | null; zones: any[] }>();
+const deliveryClientsCache = new Map<string, { at: number; clients: any[] }>();
+
 /**
  * Franchise : les clients sont communs à tous les restaurants du groupe (une seule appli).
  * Un même client peut avoir une fiche dans plusieurs restaurants : on n'en garde qu'une,
@@ -188,83 +195,111 @@ export const DeliveryModalCaisse = ({
     : null;
   const [isRestoGeolocated, setIsRestoGeolocated] = useState<boolean>(false);
 
-  // Chargement initial des données
+  // Synchronisation des données initiales (sans relancer de requêtes Supabase)
   useEffect(() => {
-    const activeRestoId = getActiveRestaurantId();
+    if (!initialData) return;
+    setName(initialData.name || '');
+    setPhone(initialData.phone || '');
+    setDialPadValue(initialData.phone || '');
+    setAdditionalInfo(initialData.additionalInfo || initialData.address_complement || '');
+    setFee(initialData.fee || 0);
 
+    if (initialData.address) {
+      const { num, street } = splitAddress(initialData.address);
+      setStreetNumber(num);
+      setStreetName(street);
+      setQuery(street);
+      setIsEligible(true);
+    }
+  }, [initialData]);
+
+  // Chargement à l'ouverture uniquement + cache local (évite 4 requêtes à chaque démarrage de la caisse)
+  useEffect(() => {
+    if (!isOpen) return;
+    const activeRestoId = getActiveRestaurantId();
+    if (!activeRestoId || activeRestoId === 'undefined' || activeRestoId === 'null') {
+      setIsLoadingClients(false);
+      return;
+    }
+
+    let cancelled = false;
     const fetchConfigAndClients = async () => {
-      if (!activeRestoId || activeRestoId === 'undefined' || activeRestoId === 'null') {
+      const nowMs = Date.now();
+      const cachedCfg = deliveryConfigCache.get(activeRestoId);
+
+      if (cachedCfg && nowMs - cachedCfg.at < CONFIG_CACHE_TTL_MS) {
+        if (cachedCfg.coords) {
+          setRestoCoords(cachedCfg.coords);
+          setIsRestoGeolocated(true);
+        } else {
+          setIsRestoGeolocated(false);
+        }
+        setDeliveryZones(cachedCfg.zones);
+      } else {
+        const [{ data: resto }, { data: zones }] = await Promise.all([
+          supabase.from('restaurants').select('latitude, longitude, address').eq('id', activeRestoId).single(),
+          supabase.from('delivery_zones').select('id, max_distance_km, delivery_fee').eq('restaurant_id', activeRestoId),
+        ]);
+        if (cancelled) return;
+
+        let rLat = resto?.latitude !== undefined && resto?.latitude !== null ? parseFloat(resto.latitude) : null;
+        let rLng = resto?.longitude !== undefined && resto?.longitude !== null ? parseFloat(resto.longitude) : null;
+
+        if ((rLat === null || isNaN(rLat)) && resto?.address) {
+          try {
+            const safeQuery = encodeURIComponent(resto.address.replace(/,/g, ' ').trim());
+            const res = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${safeQuery}&limit=1`);
+            const data = await res.json();
+            if (data.features && data.features.length > 0) {
+              rLng = data.features[0].geometry.coordinates[0];
+              rLat = data.features[0].geometry.coordinates[1];
+            }
+          } catch (e) { console.error("Erreur géoloc resto", e); }
+        }
+
+        const coords = (rLat !== null && rLng !== null && !isNaN(rLat) && !isNaN(rLng)) ? { lat: rLat, lng: rLng } : null;
+        const sortedZones = (zones || []).sort((a, b) => parseFloat(a.max_distance_km) - parseFloat(b.max_distance_km));
+        deliveryConfigCache.set(activeRestoId, { at: Date.now(), coords, zones: sortedZones });
+
+        if (cancelled) return;
+        if (coords) {
+          setRestoCoords(coords);
+          setIsRestoGeolocated(true);
+        } else {
+          setIsRestoGeolocated(false);
+        }
+        setDeliveryZones(sortedZones);
+      }
+
+      const cachedClients = deliveryClientsCache.get(activeRestoId);
+      if (cachedClients && nowMs - cachedClients.at < CLIENTS_CACHE_TTL_MS) {
+        setClients(cachedClients.clients);
+        setFilteredClients(cachedClients.clients);
         setIsLoadingClients(false);
         return;
       }
 
-      const { data: resto } = await supabase.from('restaurants').select('*').eq('id', activeRestoId).single();
-      
-      let rLat = resto?.latitude !== undefined && resto?.latitude !== null ? parseFloat(resto.latitude) : null;
-      let rLng = resto?.longitude !== undefined && resto?.longitude !== null ? parseFloat(resto.longitude) : null;
-
-      if ((rLat === null || isNaN(rLat)) && resto?.address) {
-        try {
-          const safeQuery = encodeURIComponent(resto.address.replace(/,/g, ' ').trim());
-          const res = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${safeQuery}&limit=1`);
-          const data = await res.json();
-          if (data.features && data.features.length > 0) {
-            rLng = data.features[0].geometry.coordinates[0];
-            rLat = data.features[0].geometry.coordinates[1];
-          }
-        } catch (e) { console.error("Erreur géoloc resto", e); }
-      }
-
-      if (rLat !== null && rLng !== null && !isNaN(rLat) && !isNaN(rLng)) {
-        setRestoCoords({ lat: rLat, lng: rLng });
-        setIsRestoGeolocated(true);
-      } else {
-        setIsRestoGeolocated(false);
-      }
-
-      const { data: zones } = await supabase.from('delivery_zones')
-        .select('*')
-        .eq('restaurant_id', activeRestoId);
-        
-      if (zones) {
-        const sortedZones = zones.sort((a, b) => parseFloat(a.max_distance_km) - parseFloat(b.max_distance_km));
-        setDeliveryZones(sortedZones);
-      }
-
       setIsLoadingClients(true);
-      // Les plus récents d'abord ; au-delà, la recherche interroge la base (voir plus bas)
       const { ids, account } = await groupRestoIds(activeRestoId);
-      const { data: profiles } = await supabase.from('profiles').select('*').in('restaurant_id', ids)
+      const { data: profiles } = await supabase.from('profiles').select(CLIENT_PROFILE_COLUMNS).in('restaurant_id', ids)
         .order('created_at', { ascending: false }).limit(100);
+      if (cancelled) return;
       if (profiles) {
         const unique = dedupeClients(profiles, activeRestoId, account);
+        deliveryClientsCache.set(activeRestoId, { at: Date.now(), clients: unique });
         setClients(unique);
         setFilteredClients(unique);
       }
       setIsLoadingClients(false);
     };
-    
-    fetchConfigAndClients();
 
-    if (initialData) {
-      setName(initialData.name || '');
-      setPhone(initialData.phone || '');
-      setDialPadValue(initialData.phone || '');
-      setAdditionalInfo(initialData.additionalInfo || initialData.address_complement || '');
-      setFee(initialData.fee || 0);
-
-      if (initialData.address) {
-        const { num, street } = splitAddress(initialData.address);
-        setStreetNumber(num);
-        setStreetName(street);
-        setQuery(street);
-        setIsEligible(true);
-      }
-    }
-  }, [initialData]);
+    void fetchConfigAndClients();
+    return () => { cancelled = true; };
+  }, [isOpen]);
 
   // Recherche dans la base : un magasin peut avoir bien plus de fiches que la liste chargée
   useEffect(() => {
+    if (!isOpen) return;
     const raw = searchMode === 'phone' ? dialPadValue.replace(/\s+/g, '') : textSearch.trim();
     const term = raw.replace(/[,()*%"\\]/g, ' ').trim();
     if (term.length < 3) return;
@@ -272,7 +307,7 @@ export const DeliveryModalCaisse = ({
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const { ids, account } = await groupRestoIds(activeRestoId);
-      let query = supabase.from('profiles').select('*').in('restaurant_id', ids);
+      let query = supabase.from('profiles').select(CLIENT_PROFILE_COLUMNS).in('restaurant_id', ids);
       query = searchMode === 'phone'
         // Chiffres dans l'ordre, espaces ou points permis entre eux (« 06 12 34… » est retrouvé)
         ? query.ilike('phone', `%${term.replace(/\D/g, '').split('').join('%')}%`)
@@ -284,9 +319,9 @@ export const DeliveryModalCaisse = ({
         const extra = dedupeClients(data, activeRestoId, account).filter(c => !known.has(c.id));
         return extra.length ? [...prev, ...extra] : prev;
       });
-    }, 250);
+    }, 400);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [dialPadValue, textSearch, searchMode]);
+  }, [isOpen, dialPadValue, textSearch, searchMode]);
 
   // Filtrage en temps réel
   useEffect(() => {
@@ -522,6 +557,7 @@ export const DeliveryModalCaisse = ({
           console.error("Erreur Supabase Update:", error);
           toast.error("Erreur lors de la mise à jour de la fiche.");
         } else if (updatedProfile) {
+          deliveryClientsCache.delete(activeRestoId);
           setClients(prev => prev.map(c => c.id === selectedClientId ? updatedProfile : c));
           toast.success("Fiche client enregistrée avec succès !");
         }
@@ -551,6 +587,7 @@ export const DeliveryModalCaisse = ({
           console.error("Erreur Supabase Insert:", error);
           toast.error("Impossible de créer le client sur Supabase.");
         } else if (newProfile) {
+          deliveryClientsCache.delete(activeRestoId);
           setSelectedClientId(newProfile.id);
           setIsCreatingNew(false);
           setClients(prev => [newProfile, ...prev]);
@@ -618,6 +655,7 @@ export const DeliveryModalCaisse = ({
           console.error("Erreur FK Supabase:", error);
           toast.warning("Client non sauvegardé, mais commande validée !", { id: 'saveClient', duration: 1500 });
         } else if (newProfile) {
+          deliveryClientsCache.delete(activeRestoId);
           finalClientId = newProfile.id;
           setClients(prev => [newProfile, ...prev]);
           toast.success("Nouveau client créé !", { id: 'saveClient', duration: 800 });
@@ -636,6 +674,7 @@ export const DeliveryModalCaisse = ({
         if (error) {
           console.error("Erreur Supabase Update à la validation:", error);
         } else if (updatedProfile) {
+          deliveryClientsCache.delete(activeRestoId);
           setClients(prev => prev.map(c => c.id === finalClientId ? updatedProfile : c));
         }
       } catch (err) {

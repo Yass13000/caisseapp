@@ -66,6 +66,9 @@ interface DriverShiftHistory {
 type PayKind = 'cash' | 'card' | 'split' | 'unpaid';
 
 const DELIVERY_ORDER_TYPE_ID = ORDER_TYPE_ID.LIVRAISON;
+// Colonnes strictement nécessaires (évite de télécharger order_details JSONB sur 36 h = -85 % de bande passante)
+const DISPATCH_ORDER_COLUMNS = 'id, order_number, total_price, total_amount, status, delivery_status, driver_id, customer_name, customer_phone, customer_address, customer_address_complement, comment, is_paid, payment_status, payment_method, cash_amount, created_at, scheduled_time, global_prep_time, additional_prep_time, picked_up_at, delivered_at, is_settled, settled_at, order_type_id';
+const DRIVER_LOCATION_COLUMNS = 'driver_id, driver_name, latitude, longitude, heading, speed, updated_at';
 // Commandes à assigner : on n'affiche que les 4 dernières heures
 const DISPATCH_WINDOW_MS = 4 * 60 * 60 * 1000;
 // Chargement : 36 h (comme l'application livreur) : précommandes du matin pour le soir, et courses
@@ -210,6 +213,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [settleError, setSettleError] = useState<string | null>(null);
   const settlingRef = useRef(false);
   const cashReloadingRef = useRef(false);
+  const cachedOpenSessionRef = useRef<string | null | undefined>(undefined);
+  const subTabRef = useRef(subTab);
+  subTabRef.current = subTab;
 
   // Cache d'adresses réelles des livreurs (géocodage inverse : lat,lng -> rue)
   const [driverAddresses, setDriverAddresses] = useState<Record<string, string>>({});
@@ -341,7 +347,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           .or('is_driver.eq.true,role.eq.driver,role.eq.livreur'),
         supabase
           .from('driver_locations')
-          .select('*')
+          .select(DRIVER_LOCATION_COLUMNS)
           .eq('restaurant_id', activeRestoId),
         supabase
           .from('restaurants')
@@ -350,7 +356,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           .maybeSingle(),
         supabase
           .from('orders')
-          .select('*')
+          .select(DISPATCH_ORDER_COLUMNS)
           .eq('restaurant_id', activeRestoId)
           .eq('order_type_id', DELIVERY_ORDER_TYPE_ID)
           // Les annulées restent chargées : une course livrée puis annulée doit rester dans la sacoche
@@ -411,18 +417,41 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     loadInitialData();
   }, [loadInitialData]);
 
-  // Positions GPS : le temps réel (plus bas) les met à jour en direct ; ce relevé n'est qu'un
-  // filet de sécurité si le temps réel décroche (avant : 15 requêtes/min en continu)
+  // Rechargement léger uniquement de l'historique des clôtures du jour (1 seule petite requête)
+  const refreshPastShifts = useCallback(async () => {
+    if (!activeRestoId) return;
+    const businessDayStart = new Date();
+    if (businessDayStart.getHours() < 5) businessDayStart.setDate(businessDayStart.getDate() - 1);
+    businessDayStart.setHours(5, 0, 0, 0);
+    const { data } = await supabase
+      .from('driver_shifts')
+      .select('id, driver_id, started_at, ended_at, total_deliveries, total_cash_collected')
+      .eq('restaurant_id', activeRestoId)
+      .eq('is_active', false)
+      .gte('ended_at', businessDayStart.toISOString())
+      .order('ended_at', { ascending: false });
+    if (Array.isArray(data)) setPastShifts(data as DriverShiftHistory[]);
+  }, [activeRestoId]);
+
+  const refreshDriversRef = useRef<() => Promise<void>>(async () => {});
+
+  // Positions GPS et statuts livreurs : temps réel + signal broadcast instantané ;
+  // filet de sécurité toutes les 2 min seulement (et jamais quand l'onglet est caché).
   useEffect(() => {
     if (!activeRestoId) return;
     const refreshDrivers = async () => {
-      const { data } = await supabase
-        .from('driver_locations')
-        .select('*')
-        .eq('restaurant_id', activeRestoId);
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 
-      if (data && data.length > 0) {
-        setDrivers(prev => mergeDriversAndLocations(prev, data));
+      // Inutile de relire le GPS sur l'onglet « Caisse livreurs »
+      if (subTabRef.current !== 'settlement') {
+        const { data } = await supabase
+          .from('driver_locations')
+          .select(DRIVER_LOCATION_COLUMNS)
+          .eq('restaurant_id', activeRestoId);
+
+        if (data && data.length > 0) {
+          setDrivers(prev => mergeDriversAndLocations(prev, data));
+        }
       }
 
       // Statut en ligne, sacoche et nouveaux livreurs ajoutés dans l'Admin :
@@ -470,7 +499,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         });
       }
     };
-    const poll = setInterval(refreshDrivers, 30000);
+    refreshDriversRef.current = refreshDrivers;
+    const poll = setInterval(refreshDrivers, 120000);
     // Un livreur ou une sacoche a changé ailleurs (autre caisse, appli livreur) : relu tout de suite
     let signalTimer: ReturnType<typeof setTimeout> | null = null;
     const stopSignal = onSignal((kind) => {
@@ -517,7 +547,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         table: 'driver_shifts',
         filter: `restaurant_id=eq.${activeRestoId}`
       }, () => {
-        loadInitialData();
+        void refreshPastShifts();
+        void refreshDriversRef.current();
       })
       .subscribe();
 
@@ -899,8 +930,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     }
     if (fin.unpaid.length > 0) {
       const sessionId = await findOpenSessionId();
+      cachedOpenSessionRef.current = sessionId;
       setConfirmNoOpenSession(!sessionId);
     } else {
+      cachedOpenSessionRef.current = undefined;
       setConfirmNoOpenSession(false);
     }
     setConfirmSettleDriver(driver);
@@ -946,7 +979,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       // 1. Les commandes non payées passent en payées (rattachées à la session ouverte si elle existe,
       //    sinon encaissées hors session ouverte pour ne pas bloquer une clôture après minuit/Z)
       if (fin.unpaid.length > 0) {
-        const sessionId = await findOpenSessionId();
+        const sessionId = cachedOpenSessionRef.current !== undefined
+          ? cachedOpenSessionRef.current
+          : await findOpenSessionId();
+        cachedOpenSessionRef.current = undefined;
         for (const o of fin.unpaid) {
           const isCash = (unpaidChoice[String(o.id)] ?? defaultUnpaidChoice(o)) === 'cash';
           const payPatch: Record<string, any> = {
@@ -1042,7 +1078,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       setSelectedDriverIdForSettlement(null);
       setReceivedCashStr('');
       setUnpaidChoice({});
-      loadInitialData();
+      void refreshPastShifts();
     } catch (err: any) {
       console.error('Erreur clôture livreur :', err);
       const msg = `Erreur clôture${err?.message ? ` : ${err.message}` : ''}`;
