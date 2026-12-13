@@ -229,13 +229,15 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     return raw && raw !== 'undefined' && raw !== 'null' ? String(raw).trim() : RESTAURANT_ID;
   }, []);
 
+  // Horloge toutes les 15 s (aucune seconde n'est affichée : 15x moins de re-rendus React)
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => setNow(Date.now()), 15000);
     return () => clearInterval(t);
   }, []);
 
-  // Géocodage inverse : coordonnées GPS du livreur -> nom de rue
+  // Géocodage inverse : coordonnées GPS du livreur -> nom de rue (uniquement sur l'onglet Carte)
   useEffect(() => {
+    if (subTab !== 'map') return;
     let isMounted = true;
 
     const resolveDriverStreets = async () => {
@@ -244,9 +246,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         const coordKey = `${Number(d.latitude).toFixed(4)},${Number(d.longitude).toFixed(4)}`;
 
         if (reverseGeoCacheRef.current[coordKey]) {
-          if (driverAddresses[d.id] !== reverseGeoCacheRef.current[coordKey]) {
-            setDriverAddresses(prev => ({ ...prev, [d.id]: reverseGeoCacheRef.current[coordKey] }));
-          }
+          setDriverAddresses(prev => prev[d.id] === reverseGeoCacheRef.current[coordKey]
+            ? prev
+            : { ...prev, [d.id]: reverseGeoCacheRef.current[coordKey] });
           continue;
         }
 
@@ -269,7 +271,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
     resolveDriverStreets();
     return () => { isMounted = false; };
-  }, [drivers]);
+  }, [drivers, subTab]);
 
   // Fusion profiles + driver_locations
   const mergeDriversAndLocations = useCallback((profilesList: any[], locationsList: any[]): DriverProfile[] => {
@@ -1192,7 +1194,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           </span>
 
           {subTab === 'dispatch' && (
-            <div className="hidden lg:flex items-center bg-slate-900 p-0.5 border border-slate-700 ml-1">
+            <div className="hidden md:flex items-center bg-slate-900 p-0.5 border border-slate-700 ml-1">
               {[['all', 'Toutes'], ['late', 'Retard'], ['cash', 'Argent'], ['failed', 'Incidents']].map(([type, label]) => (
                 <button key={type} onClick={() => setFilterType(type as any)} className={segBtn(filterType === type)}>{label}</button>
               ))}
@@ -1221,7 +1223,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         ) : subTab === 'dispatch' ? (
 
           /* ═══ 1. DISPATCH ═══ */
-          <div className="h-full grid grid-cols-2 gap-2">
+          <div className="h-full grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0">
 
             {/* À ASSIGNER */}
             <div className="bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
@@ -1386,9 +1388,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         ) : subTab === 'map' ? (
 
           /* ═══ 2. CARTE ═══ */
-          <div className="h-full grid grid-cols-12 gap-2">
+          <div className="h-full grid grid-cols-1 md:grid-cols-12 gap-2 min-h-0">
 
-            <div className="col-span-4 bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
+            <div className="md:col-span-4 bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden min-h-0">
               <ColumnHeader cls="bg-slate-800 text-slate-200" icon={Users} label="Livreurs" count={drivers.length}>
                 <span className="text-[10px] font-black text-emerald-400">{onlineDrivers.length} en ligne</span>
               </ColumnHeader>
@@ -1437,7 +1439,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               </div>
             </div>
 
-            <div className="col-span-8 bg-slate-950 border-2 border-slate-700 overflow-hidden flex flex-col">
+            <div className="md:col-span-8 bg-slate-950 border-2 border-slate-700 overflow-hidden flex flex-col min-h-0">
               {targetedMapDriver ? (
                 <>
                   <div className="bg-slate-900 p-2 border-b border-slate-700 space-y-2 shrink-0">
@@ -1521,7 +1523,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         ) : settlementView === 'pending' ? (
 
           /* ═══ 3. CAISSE LIVREURS ═══ */
-          <div className="h-full grid grid-cols-3 gap-2">
+          <div className="h-full grid grid-cols-1 md:grid-cols-3 gap-2 min-h-0">
             <div className="bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
               <ColumnHeader cls="bg-[#04B855] text-white" icon={Banknote} label="À régler" count={settlementDrivers.length} />
               <div className="flex-1 overflow-y-auto p-2 space-y-1.5 custom-scrollbar">
@@ -1547,7 +1549,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               </div>
             </div>
 
-            <div className="col-span-2 bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
+            <div className="md:col-span-2 bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden min-h-0">
               {selectedDriverForSettlement && settleFin ? (
                 <>
                   <div className="flex justify-between items-center px-3 h-11 bg-slate-800 border-b border-slate-700 shrink-0">
@@ -1558,7 +1560,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                   </div>
 
                   <div className="flex-1 overflow-y-auto p-3 space-y-3 custom-scrollbar">
-                    <div className="grid grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {[
                         { label: 'Espèces', value: settleFin.cash, cls: 'border-amber-500/40 text-amber-400' },
                         { label: 'Sacoche', value: settleFin.float, cls: 'border-purple-500/40 text-purple-300' },
@@ -1602,8 +1604,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     )}
 
                     <div className="bg-slate-950 p-2.5 border border-slate-700 space-y-2">
-                      <div className="flex items-center gap-1.5">
-                        <div className="relative flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="relative flex-1 min-w-[140px]">
                           <input
                             type="number"
                             step="0.01"
@@ -1644,7 +1646,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     <div className="px-3 py-2 bg-red-600/95 text-white text-xs font-black flex items-center justify-between gap-2 shrink-0">
                       <span className="flex items-center gap-1.5 min-w-0">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{settleError}</span>
+                        <span className="break-words">{settleError}</span>
                       </span>
                       <button type="button" onClick={() => setSettleError(null)} className="shrink-0 p-0.5 hover:bg-red-700">
                         <X className="w-4 h-4" />

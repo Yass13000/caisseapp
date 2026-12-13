@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { MapPin, Phone, User, Check, X, Loader2, Search, Users, AlertTriangle, RefreshCw, Plus, Save } from 'lucide-react';
 import { toast } from 'sonner';
@@ -183,7 +183,6 @@ export const DeliveryModalCaisse = ({
 
   // Clients Supabase
   const [clients, setClients] = useState<any[]>([]);
-  const [filteredClients, setFilteredClients] = useState<any[]>([]);
   const [isLoadingClients, setIsLoadingClients] = useState(true);
 
   // Resto & Zones
@@ -274,7 +273,6 @@ export const DeliveryModalCaisse = ({
       const cachedClients = deliveryClientsCache.get(activeRestoId);
       if (cachedClients && nowMs - cachedClients.at < CLIENTS_CACHE_TTL_MS) {
         setClients(cachedClients.clients);
-        setFilteredClients(cachedClients.clients);
         setIsLoadingClients(false);
         return;
       }
@@ -288,7 +286,6 @@ export const DeliveryModalCaisse = ({
         const unique = dedupeClients(profiles, activeRestoId, account);
         deliveryClientsCache.set(activeRestoId, { at: Date.now(), clients: unique });
         setClients(unique);
-        setFilteredClients(unique);
       }
       setIsLoadingClients(false);
     };
@@ -323,33 +320,21 @@ export const DeliveryModalCaisse = ({
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [isOpen, dialPadValue, textSearch, searchMode]);
 
-  // Filtrage en temps réel
-  useEffect(() => {
+  // Filtrage en temps réel (useMemo : pas de double rendu à chaque frappe)
+  const filteredClients = useMemo(() => {
     if (searchMode === 'phone') {
-      if (!dialPadValue.trim()) {
-        setFilteredClients(clients);
-        return;
-      }
+      if (!dialPadValue.trim()) return clients;
       const cleanSearch = dialPadValue.replace(/\s+/g, '');
-      const filtered = clients.filter(c => {
-        const p = (c.phone || '').replace(/\s+/g, '');
-        return p.includes(cleanSearch);
-      });
-      setFilteredClients(filtered);
-    } else {
-      if (!textSearch.trim()) {
-        setFilteredClients(clients);
-        return;
-      }
-      const lower = textSearch.toLowerCase();
-      const filtered = clients.filter(c => {
-        const fullName = `${c.first_name || ''} ${c.last_name || ''} ${c.customer_name || ''}`.toLowerCase();
-        const addressStr = (c.address || '').toLowerCase();
-        const compStr = (c.address_complement || '').toLowerCase();
-        return fullName.includes(lower) || addressStr.includes(lower) || compStr.includes(lower);
-      });
-      setFilteredClients(filtered);
+      return clients.filter(c => (c.phone || '').replace(/\s+/g, '').includes(cleanSearch));
     }
+    if (!textSearch.trim()) return clients;
+    const lower = textSearch.toLowerCase();
+    return clients.filter(c => {
+      const fullName = `${c.first_name || ''} ${c.last_name || ''} ${c.customer_name || ''}`.toLowerCase();
+      const addressStr = (c.address || '').toLowerCase();
+      const compStr = (c.address_complement || '').toLowerCase();
+      return fullName.includes(lower) || addressStr.includes(lower) || compStr.includes(lower);
+    });
   }, [dialPadValue, textSearch, searchMode, clients]);
 
   const handleKeyPress = (num: string) => {
@@ -733,10 +718,10 @@ export const DeliveryModalCaisse = ({
           </div>
         </div>
 
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-0">
           
           {/* COLONNE GAUCHE (PAVÉ NUMÉRIQUE TACTILE XXL - 45%) */}
-          <div className="w-[45%] border-r border-gray-200 bg-gray-50 flex flex-col p-3 space-y-3 shrink-0">
+          <div className="w-full md:w-[45%] border-b md:border-b-0 md:border-r border-gray-200 bg-gray-50 flex flex-col p-3 space-y-3 shrink-0">
             
             <div className="flex bg-gray-200 p-1 rounded-xl gap-1 shrink-0">
               <button 
@@ -812,7 +797,7 @@ export const DeliveryModalCaisse = ({
           </div>
 
           {/* COLONNE DROITE (RÉSULTATS & FORMULAIRE FICHE - 55%) */}
-          <div className="flex-1 flex flex-col bg-white overflow-hidden">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white overflow-hidden">
             {(selectedClientId || isCreatingNew) ? (
               <div className="flex-1 flex flex-col justify-between p-4 overflow-y-auto custom-scrollbar">
                 <div className="space-y-3">
@@ -936,7 +921,7 @@ export const DeliveryModalCaisse = ({
                 </div>
 
                 {/* Footer Validation */}
-                <div className="pt-3 border-t border-gray-200 flex justify-between items-center mt-2">
+                <div className="pt-3 border-t border-gray-200 flex flex-wrap justify-between items-center gap-2 mt-2 shrink-0">
                    <div className="flex items-center gap-2">
                      <span className="text-xs font-black uppercase text-gray-500">Frais Livr.</span>
                      <div className="flex items-center bg-white border border-gray-300 rounded px-2">
