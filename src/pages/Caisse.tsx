@@ -53,6 +53,7 @@ import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSol
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 import CashSessionModal from '@/components/CashSessionModal';
 import { DeliveryModalCaisse } from '@/components/DeliveryModalCaisse';
+import { NumPadInput } from '@/components/NumPadInput';
 import PosSetup from '@/components/PosSetup';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { announceDevicePresence, newDeviceId } from '@/lib/devicePresence';
@@ -3225,12 +3226,11 @@ const Caisse = () => {
               <div className="flex justify-between items-center mb-2">
                 <span className="text-gray-400 font-bold text-xs uppercase tracking-wider">Frais Livraison</span>
                 <div className="flex items-center gap-1">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
+                  <NumPadInput
+                    mode="money"
+                    label="Frais de livraison"
                     value={deliveryFee || ''}
-                    onChange={e => setDeliveryFee(Math.max(0, parseFloat(e.target.value) || 0))}
+                    onChange={v => setDeliveryFee(Math.max(0, parseFloat(v) || 0))}
                     className="w-16 text-right font-black text-secondary bg-gray-100 border border-gray-200 rounded px-2 py-1 focus:bg-white focus:border-primary outline-none transition-colors"
                   />
                   <span className="text-gray-400 font-bold text-xs">€</span>

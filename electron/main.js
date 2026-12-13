@@ -23,6 +23,27 @@ const __dirname = path.dirname(__filename);
 
 let mainWindow;
 
+// Une seule caisse ouverte par PC : deux caisses en même temps se partagent les mêmes réglages,
+// les mêmes tickets hors ligne et les mêmes imprimantes. Le verrou est lié au dossier de
+// l'utilisateur : il vaut aussi entre la version installée et la version portable.
+// (Pas en développement, pour pouvoir lancer la caisse à côté de celle installée.)
+const isOnlyInstance = process.env.NODE_ENV === 'development' || app.requestSingleInstanceLock();
+let isQuitting = false;
+
+if (!isOnlyInstance) {
+  app.quit();
+} else {
+  app.on('before-quit', () => { isQuitting = true; });
+  // Nouveau clic sur l'icône : on ramène la caisse déjà ouverte au premier plan
+  app.on('second-instance', () => {
+    if (isQuitting || !app.isReady()) return;
+    if (!mainWindow) { createWindow(); return; }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    // Encore en chargement : elle s'affichera toute seule (ready-to-show)
+    if (mainWindow.isVisible()) mainWindow.focus();
+  });
+}
+
 const APP_URL = process.env.VITE_APP_URL || 'https://caisseapp.vercel.app/#/caisse';
 const ALLOWED_ORIGIN = 'https://caisseapp.vercel.app';
 // Adresse de confiance : comparaison exacte de l'origine (un simple « commence par »
@@ -126,6 +147,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!isOnlyInstance) return;
   registerCustomerMediaProtocol();
   createWindow();
   // Mise à jour automatique (jamais pendant le service, voir updater.js)

@@ -7,6 +7,7 @@ import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseCl
 import { ClientOrderHistory } from '@/components/ClientOrderHistory';
 import { getLoyaltyScope } from '@/lib/loyaltyPoints';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { NumPadInput } from '@/components/NumPadInput';
 
 /**
  * Franchise : les clients sont communs à tous les restaurants du groupe (une seule appli).
@@ -820,10 +821,12 @@ export const DeliveryModalCaisse = ({
                   <div className="space-y-1">
                     <label className={`text-[10px] font-bold uppercase ${missing.address ? 'text-red-500' : 'text-gray-400'}`}>Adresse (Numéro + Rue) *</label>
                     <div className="flex gap-2">
-                      <input 
+                      <NumPadInput
+                        mode="street"
+                        label="Numéro de rue"
                         placeholder="N°" 
                         value={streetNumber} 
-                        onChange={e => { setStreetNumber(e.target.value); if (missing.address) setMissing(m => ({ ...m, address: false })); }}
+                        onChange={v => { setStreetNumber(v); if (missing.address) setMissing(m => ({ ...m, address: false })); }}
                         className={`${missing.address ? 'livraison-missing ' : ''}w-16 bg-gray-50 border font-bold text-center text-sm h-10 rounded-lg focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-700' : isAddressError ? 'border-red-500 bg-red-50 text-red-700' : 'border-gray-200'}`}
                       />
                       <div className="flex-1 relative">
@@ -891,11 +894,12 @@ export const DeliveryModalCaisse = ({
                    <div className="flex items-center gap-2">
                      <span className="text-xs font-black uppercase text-gray-500">Frais Livr.</span>
                      <div className="flex items-center bg-white border border-gray-300 rounded px-2">
-                        <input 
-                          type="number" 
-                          step="0.5"
+                        <NumPadInput
+                          mode="money"
+                          label="Frais de livraison"
+                          placeholder="0"
                           value={fee} 
-                          onChange={e => setFee(parseFloat(e.target.value) || 0)} 
+                          onChange={v => setFee(parseFloat(v) || 0)} 
                           className="w-12 py-1 font-black text-sm text-primary text-right outline-none"
                         />
                         <span className="font-black text-primary text-sm ml-0.5">€</span>
