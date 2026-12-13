@@ -209,6 +209,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [confirmNoOpenSession, setConfirmNoOpenSession] = useState(false);
   const [settleError, setSettleError] = useState<string | null>(null);
   const settlingRef = useRef(false);
+  const cashReloadingRef = useRef(false);
 
   // Cache d'adresses réelles des livreurs (géocodage inverse : lat,lng -> rue)
   const [driverAddresses, setDriverAddresses] = useState<Record<string, string>>({});
@@ -323,8 +324,13 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const loadInitialData = useCallback(async () => {
     if (!activeRestoId) return;
     try {
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
+      // Journée commerciale (bascule à 05h00, comme la numérotation des commandes) :
+      // les clôtures de 22h-23h59 restent visibles et réimprimables après minuit.
+      const businessDayStart = new Date();
+      if (businessDayStart.getHours() < 5) {
+        businessDayStart.setDate(businessDayStart.getDate() - 1);
+      }
+      businessDayStart.setHours(5, 0, 0, 0);
       const cutoffIso = new Date(Date.now() - LOOKBACK_MS).toISOString();
 
       const [pRes, lRes, rRes, oRes, shiftRes] = await Promise.all([
@@ -356,7 +362,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           .select('id, driver_id, started_at, ended_at, total_deliveries, total_cash_collected')
           .eq('restaurant_id', activeRestoId)
           .eq('is_active', false)
-          .gte('ended_at', todayStart.toISOString())
+          .gte('ended_at', businessDayStart.toISOString())
           .order('ended_at', { ascending: false })
       ]);
 
@@ -419,25 +425,49 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         setDrivers(prev => mergeDriversAndLocations(prev, data));
       }
 
-      // Statut en ligne et sacoche des livreurs : relus ici, les fiches clients n'étant plus
-      // forcément diffusées en direct (trop de changements de fiches pour la base)
+      // Statut en ligne, sacoche et nouveaux livreurs ajoutés dans l'Admin :
       const { data: profs } = await supabase
         .from('profiles')
-        .select('id, customer_name, phone, is_driver_online, cash_float')
+        .select('id, customer_name, email, phone, role, is_driver, is_driver_online, cash_float')
         .eq('restaurant_id', activeRestoId)
         .or('is_driver.eq.true,role.eq.driver,role.eq.livreur');
-      if (Array.isArray(profs) && profs.length > 0) {
+      if (Array.isArray(profs)) {
         const byId = new Map(profs.map((r: any) => [String(r.id), r]));
-        setDrivers(list => list.map(d => {
-          const r: any = byId.get(d.id);
-          return r ? {
-            ...d,
-            customer_name: r.customer_name || d.customer_name,
-            phone: r.phone || d.phone,
-            is_driver_online: r.is_driver_online === true,
-            cash_float: Number(r.cash_float ?? d.cash_float ?? 0),
-          } : d;
-        }));
+        setDrivers(list => {
+          const existingIds = new Set(list.map(d => d.id));
+          const updated = list.map(d => {
+            const r: any = byId.get(d.id);
+            return r ? {
+              ...d,
+              customer_name: r.customer_name || d.customer_name,
+              phone: r.phone || d.phone,
+              is_driver: true,
+              is_driver_online: r.is_driver_online === true,
+              cash_float: Number(r.cash_float ?? d.cash_float ?? 0),
+            } : { ...d, is_driver: false, is_driver_online: false };
+          });
+          const added: DriverProfile[] = profs
+            .filter((r: any) => r?.id && !existingIds.has(String(r.id)))
+            .map((r: any) => ({
+              id: String(r.id),
+              customer_name: r.customer_name || r.email || 'Livreur',
+              email: r.email || null,
+              phone: r.phone || null,
+              role: r.role || 'driver',
+              is_driver: true,
+              is_driver_online: r.is_driver_online === true,
+              latitude: null,
+              longitude: null,
+              heading: null,
+              speed: null,
+              location_updated_at: null,
+              cash_float: Number(r.cash_float || 0),
+            }));
+          return [...updated, ...added].sort((a, b) => {
+            if (a.is_driver_online !== b.is_driver_online) return a.is_driver_online ? -1 : 1;
+            return String(a.customer_name || '').localeCompare(String(b.customer_name || ''));
+          });
+        });
       }
     };
     const poll = setInterval(refreshDrivers, 30000);
@@ -462,7 +492,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         table: 'driver_locations',
         filter: `restaurant_id=eq.${activeRestoId}`
       }, (payload) => {
-        if (!payload.new) return;
+        if (payload.eventType === 'DELETE' || !payload.new || !(payload.new as any).driver_id) return;
         setDrivers(prev => mergeDriversAndLocations(prev, [payload.new]));
       })
       .on('postgres_changes', {
@@ -506,7 +536,14 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           }
         } else if (payload.eventType === 'UPDATE') {
           if (newOrder.order_type_id === DELIVERY_ORDER_TYPE_ID) {
-            setOrders(prev => prev.map(o => String(o.id) === String(newOrder.id) ? { ...o, ...newOrder } : o));
+            setOrders(prev => {
+              const exists = prev.some(o => String(o.id) === String(newOrder.id));
+              if (exists) {
+                return prev.map(o => String(o.id) === String(newOrder.id) ? { ...o, ...newOrder } : o);
+              }
+              const ageMs = Date.now() - new Date(newOrder.created_at).getTime();
+              return ageMs <= LOOKBACK_MS ? [newOrder, ...prev] : prev;
+            });
           } else {
             setOrders(prev => prev.filter(o => String(o.id) !== String(newOrder.id)));
           }
@@ -553,6 +590,15 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         return getTargetMs(a, defaultPrepTime) - getTargetMs(b, defaultPrepTime);
       });
   }, [orders, now, matchesFilters, defaultPrepTime]);
+
+  // Purge automatique de la sélection tournée si une commande a été annulée ou assignée ailleurs
+  useEffect(() => {
+    const valid = new Set(unassignedOrders.map(o => String(o.id)));
+    setSelectedOrderIdsForBatch(prev => {
+      const next = prev.filter(id => valid.has(String(id)));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [unassignedOrders]);
 
   const enRouteAll = useMemo(() => orders.filter(isEnRoute), [orders]);
   const enRouteFiltered = useMemo(() => enRouteAll.filter(matchesFilters), [enRouteAll, matchesFilters]);
@@ -678,11 +724,11 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     const { data: done, error } = await (guard ? guard(base) : base).select('id, driver_id, delivery_status');
     if (error) {
       setOrders(prev => prev.map(o => backup.find(b => String(b.id) === String(o.id)) || o));
-      toast.error('Échec, réessayez');
+      toast.error('Échec, réessayez', { duration: 4000 });
       return false;
     }
     if (guard && (done || []).length < ids.length) {
-      toast.error('Course modifiée entre-temps');
+      toast.error('Course modifiée entre-temps', { duration: 4000 });
       loadInitialData();
       return false;
     }
@@ -705,7 +751,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       .maybeSingle();
     if (liveErr || live?.is_driver_online !== true) {
       setDrivers(prev => prev.map(d => d.id === driverId ? { ...d, is_driver_online: false } : d));
-      toast.error(`${name} n'est pas en ligne`);
+      toast.error(`${name} n'est pas en ligne`, { duration: 4000 });
       return;
     }
 
@@ -731,11 +777,11 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     }
 
     if (error) {
-      toast.error(/hors ligne/i.test(error.message || '') ? `${name} n'est pas en ligne` : 'Échec, réessayez');
+      toast.error(/hors ligne/i.test(error.message || '') ? `${name} n'est pas en ligne` : 'Échec, réessayez', { duration: 4000 });
       return;
     }
     if (failed.length > 0) {
-      toast.error(`${failed.length} commande(s) déjà prise(s)`);
+      toast.error(`${failed.length} commande(s) déjà prise(s)`, { duration: 4000 });
       loadInitialData();
     }
     if (okIds.size > 0) {
@@ -786,25 +832,31 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   };
 
   const handleUpdateCashFloat = async (driver: DriverProfile, amt: number, mode: 'add' | 'set' = 'add') => {
+    if (cashReloadingRef.current) return;
     const before = Number(driver.cash_float || 0);
     const newFloat = Math.round(Math.max(0, mode === 'set' ? amt : before + amt) * 100) / 100;
     if (mode === 'add' && amt <= 0) return;
     if (mode === 'set' && newFloat === before) { setDriverForCashReload(null); return; }
+    cashReloadingRef.current = true;
     setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: newFloat } : d));
     setDriverForCashReload(null);
-    const { data: updatedProf, error } = await supabase
-      .from('profiles')
-      .update({ cash_float: newFloat })
-      .eq('id', driver.id)
-      .eq('restaurant_id', activeRestoId)
-      .select('id');
-    if (error || !updatedProf || updatedProf.length === 0) {
-      setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: before } : d));
-      toast.error(error ? 'Échec, réessayez' : 'Sacoche non enregistrée (vérifiez le badge de la caisse)');
-      return;
+    try {
+      const { data: updatedProf, error } = await supabase
+        .from('profiles')
+        .update({ cash_float: newFloat })
+        .eq('id', driver.id)
+        .eq('restaurant_id', activeRestoId)
+        .select('id');
+      if (error || !updatedProf || updatedProf.length === 0) {
+        setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: before } : d));
+        toast.error(error ? 'Échec, réessayez' : 'Sacoche non enregistrée (vérifiez le badge de la caisse)', { duration: 4000 });
+        return;
+      }
+      sendSignal('livreurs');
+      toast.success(`Sacoche ${money(newFloat)}`);
+    } finally {
+      cashReloadingRef.current = false;
     }
-    sendSignal('livreurs');
-    toast.success(`Sacoche ${money(newFloat)}`);
   };
 
   const findOpenSessionId = async (): Promise<string | null> => {
@@ -822,7 +874,15 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
   const printDriverTicket = (payload: any) => {
     if (!(window as any).electronAPI?.printReceipt) return false;
-    (window as any).electronAPI.printReceipt({ type: 'DRIVER_SETTLEMENT', ...payload });
+    Promise.resolve((window as any).electronAPI.printReceipt({ type: 'DRIVER_SETTLEMENT', ...payload }))
+      .then((res: any) => {
+        if (res && res.success === false) {
+          toast.error(`Impression ticket livreur impossible : ${res.error || 'imprimante indisponible'}`, { duration: 5000 });
+        }
+      })
+      .catch(() => {
+        toast.error("Erreur d'impression du ticket livreur", { duration: 5000 });
+      });
     return true;
   };
 

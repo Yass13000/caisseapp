@@ -161,6 +161,7 @@ export const DeliveryModalCaisse = ({
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const isFinalizingRef = useRef(false);
 
   // Géolocalisation & Calcul
   const [isCheckingDistance, setIsCheckingDistance] = useState(false);
@@ -565,6 +566,7 @@ export const DeliveryModalCaisse = ({
   };
 
   const handleFinalize = async () => {
+    if (isFinalizingRef.current) return;
     const fullAddress = `${streetNumber.trim()} ${streetName.trim()}`.trim();
     const nowMissing = {
       name: !name.trim(),
@@ -579,6 +581,8 @@ export const DeliveryModalCaisse = ({
       return;
     }
     setMissing({});
+    isFinalizingRef.current = true;
+    try {
 
     const cleanPhone = phone.replace(/\s+/g, '');
     const cleanComplement = additionalInfo.trim();
@@ -607,7 +611,7 @@ export const DeliveryModalCaisse = ({
             email: fakeEmail, 
             role: 'client'
           }])
-          .select('id')
+          .select('*')
           .single();
 
         if (error) {
@@ -650,6 +654,9 @@ export const DeliveryModalCaisse = ({
     });
     
     onClose();
+    } finally {
+      isFinalizingRef.current = false;
+    }
   };
 
   useEffect(() => { if (!isOpen) { setMissing({}); } }, [isOpen]);
