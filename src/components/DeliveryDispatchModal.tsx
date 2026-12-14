@@ -257,7 +257,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         }
 
         try {
-          const res = await fetch(`https://api-adresse.data.gouv.fr/reverse/?lon=${d.longitude}&lat=${d.latitude}`);
+          const res = await fetch(`https://data.geopf.fr/geocodage/reverse?lon=${d.longitude}&lat=${d.latitude}`);
           if (res.ok) {
             const data = await res.json();
             const feat = data?.features?.[0]?.properties;

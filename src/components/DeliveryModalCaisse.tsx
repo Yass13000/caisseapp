@@ -95,7 +95,7 @@ const splitAddress = (fullAddress: string) => {
 // Recherche d'adresse (API Adresse du gouvernement) limitée autour du restaurant.
 // L'API classe d'abord les adresses proches du point lat/lon ; on retire ensuite
 // celles qui sont au-delà du rayon (zone de livraison la plus large + 3 km de marge).
-const ADDRESS_API = 'https://api-adresse.data.gouv.fr/search/';
+const ADDRESS_API = 'https://data.geopf.fr/geocodage/search';
 const DEFAULT_RADIUS_KM = 20;
 
 const searchAddresses = async (
@@ -247,7 +247,7 @@ export const DeliveryModalCaisse = ({
         if ((rLat === null || isNaN(rLat)) && resto?.address) {
           try {
             const safeQuery = encodeURIComponent(resto.address.replace(/,/g, ' ').trim());
-            const res = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${safeQuery}&limit=1`);
+            const res = await fetch(`${ADDRESS_API}?q=${safeQuery}&limit=1`);
             const data = await res.json();
             if (data.features && data.features.length > 0) {
               rLng = data.features[0].geometry.coordinates[0];

@@ -214,7 +214,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
       params.set('lon', String(restaurantCoords.lng));
     }
 
-    fetch(`https://api-adresse.data.gouv.fr/search/?${params.toString()}`)
+    fetch(`https://data.geopf.fr/geocodage/search?${params.toString()}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled) return;
