@@ -121,6 +121,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const driverMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const restoMarkerRef = useRef<L.Marker | null>(null);
   const destMarkerRef = useRef<L.Marker | null>(null);
@@ -131,6 +132,18 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
   const lastCenteredDriverRef = useRef<string | null>(null);
   const hasInitialFitRef = useRef(false);
   const [destCoords, setDestCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [mapTheme, setMapTheme] = useState<'plan' | 'dark' | 'satellite'>(() => {
+    try {
+      const saved = localStorage.getItem('caisse_map_theme');
+      if (saved === 'plan' || saved === 'dark' || saved === 'satellite') return saved;
+    } catch {}
+    return 'plan';
+  });
+
+  const handleSetTheme = useCallback((next: 'plan' | 'dark' | 'satellite') => {
+    setMapTheme(next);
+    try { localStorage.setItem('caisse_map_theme', next); } catch {}
+  }, []);
 
   // 1. Initialisation unique de la carte Leaflet (jamais détruite tant que l'onglet est monté)
   useEffect(() => {
@@ -148,10 +161,6 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
       attributionControl: false,
     });
 
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-    }).addTo(map);
-
     mapRef.current = map;
 
     // Redimensionnement fluide (tablette / split / changement d'onglet)
@@ -164,6 +173,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
       ro.disconnect();
       map.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
       driverMarkersRef.current.clear();
       restoMarkerRef.current = null;
       destMarkerRef.current = null;
@@ -172,6 +182,34 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
       lastCenteredDriverRef.current = null;
     };
   }, []);
+
+  // 1b. Couche de tuiles Google Maps HD (Plan / Sombre / Satellite) sans recréer la carte
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (tileLayerRef.current) {
+      tileLayerRef.current.remove();
+      tileLayerRef.current = null;
+    }
+
+    const lyrs = mapTheme === 'satellite' ? 'y' : 'm';
+    tileLayerRef.current = L.tileLayer(
+      `https://mt{s}.google.com/vt/lyrs=${lyrs}&hl=fr&scale=2&x={x}&y={y}&z={z}`,
+      {
+        maxZoom: 20,
+        subdomains: ['0', '1', '2', '3'],
+      }
+    ).addTo(map);
+
+    const tilePane = map.getPane('tilePane');
+    if (tilePane) {
+      tilePane.style.filter =
+        mapTheme === 'dark'
+          ? 'invert(92%) hue-rotate(180deg) brightness(95%) contrast(90%)'
+          : '';
+    }
+  }, [mapTheme]);
 
   // 2. Marqueur du restaurant
   useEffect(() => {
@@ -394,6 +432,27 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
 
       {/* Boutons tactiles de contrôle carte */}
       <div className="absolute top-2 right-2 z-[500] flex items-center gap-1.5">
+        <div className="flex items-center bg-slate-900/95 border border-slate-600 shadow-lg overflow-hidden h-9">
+          {([
+            { id: 'plan', label: 'Plan' },
+            { id: 'dark', label: 'Sombre' },
+            { id: 'satellite', label: 'Sat' },
+          ] as const).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => handleSetTheme(t.id)}
+              className={`h-full px-2.5 text-[11px] font-black uppercase transition-colors ${
+                mapTheme === t.id
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+              title={`Thème carte : ${t.label}`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           onClick={fitAll}
