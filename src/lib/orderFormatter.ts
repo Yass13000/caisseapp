@@ -626,6 +626,68 @@ export const kitchenCustomerName = (name: unknown): string => {
   return /^client( caisse| web)?$/i.test(n) ? '' : n.slice(0, 40);
 };
 
+/**
+ * Libellé clair du statut de règlement pour le ticket imprimé (livreur + caisse).
+ * Évite volontairement les mots-clés écrasés par l'exe d'impression installé
+ * (« espece », « cash », « counter », « carte », « cb », « card », « sumup », « ticket », « resto », « attente », « pending »)
+ * afin que le statut « PAYE » ou « NON PAYE - A ENCAISSER » soit toujours imprimé tel quel.
+ */
+export const formatOrderPaymentForReceipt = (order: any): string => {
+  const rawMethod = String(order?.payment_method || order?.paymentMethod || '').trim();
+  const norm = rawMethod.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const ps = String(order?.payment_status || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+  if (ps === 'refunded' || ps === 'rembourse') return 'REMBOURSE';
+
+  const isPaid =
+    order?.is_paid === true ||
+    ps === 'paid' ||
+    ps === 'succeeded' ||
+    ps === 'completed' ||
+    ps === 'paye';
+
+  if (norm.includes('fractionn') || norm.includes('mixte')) {
+    const splitLabel = splitPaymentReceiptLabel(rawMethod);
+    return isPaid ? `PAYE - ${splitLabel}` : `NON PAYE - ${splitLabel}`;
+  }
+
+  let methodCode = '';
+  if (
+    norm.includes('carte') ||
+    /\bcb\b/.test(norm) ||
+    norm.includes('card') ||
+    norm.includes('sumup') ||
+    norm.includes('stripe') ||
+    norm.includes('terminal') ||
+    norm.includes('online') ||
+    norm.includes('ligne')
+  ) {
+    methodCode = 'C.B.';
+  } else if (norm.includes('ticket') || norm.includes('resto') || /\btr\b/.test(norm)) {
+    methodCode = 'T.R.';
+  } else if (
+    norm.includes('espece') ||
+    norm.includes('cash') ||
+    norm === 'counter' ||
+    norm === 'comptoir'
+  ) {
+    methodCode = 'ESP.';
+  }
+
+  const origin = String(order?.order_origin || '').toLowerCase();
+  const isOnlinePayment =
+    isPaid &&
+    (origin === 'app' || origin === 'web' || norm.includes('stripe') || norm.includes('online') || norm.includes('ligne')) &&
+    methodCode === 'C.B.';
+
+  if (isPaid) {
+    if (isOnlinePayment) return 'PAYE EN LIGNE (C.B.)';
+    return methodCode ? `PAYE (${methodCode})` : 'PAYE';
+  }
+
+  return methodCode ? `NON PAYE - A ENCAISSER (${methodCode})` : 'NON PAYE - A ENCAISSER';
+};
+
 export const buildClientReceiptPayload = (params: {
   restaurantId?: string | null;
   restaurantInfo: { name?: string; restaurant_name?: string; address?: string | null; phone?: string | null; tva?: number; logoUrl?: string | null };
@@ -658,9 +720,18 @@ export const buildClientReceiptPayload = (params: {
 
   let rawPayment = String(paymentMethod || 'Espèces').trim();
   const pLower = rawPayment.toLowerCase();
+  const pNorm = pLower.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
   // 🟢 Normalisation cohérente avec CartContext et Caisse
-  if (pLower.includes('fractionn') || pLower.includes('mixte')) {
+  // Préserve intacts les libellés explicites PAYE / NON PAYE / A REGLER / REMBOURSE (compat exe installé)
+  if (
+    pNorm.startsWith('paye') ||
+    pNorm.startsWith('non paye') ||
+    pNorm.startsWith('a regler') ||
+    pNorm.startsWith('rembourse')
+  ) {
+    rawPayment = String(paymentMethod).trim();
+  } else if (pLower.includes('fractionn') || pLower.includes('mixte')) {
     rawPayment = splitPaymentReceiptLabel(String(paymentMethod).trim());
   } else if (
     pLower.includes('carte') || 
@@ -923,7 +994,7 @@ export const buildReceiptPayloadFromOrder = async (
     restaurantInfo: restoInfo,
     orderNumber: String(order.order_number || order.number || order.id || '001'),
     orderType: finalOrderType,
-    paymentMethod: order.payment_method || order.paymentMethod || 'Espèces',
+    paymentMethod: formatOrderPaymentForReceipt(order),
     items: rawItems,
     subtotal: Number(order.total_price || order.total || 0),
     deliveryFee: Number(order.delivery_fee || 0),
