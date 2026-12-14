@@ -2,7 +2,8 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Bike, MapPin, CheckCircle2, RefreshCw, Send, Banknote, AlertTriangle, Clock, Compass,
-  Phone, Printer, Layers, CheckSquare, Square, Coins, X, History, Navigation, Undo2, Check, Users, Delete
+  Phone, Printer, Layers, CheckSquare, Square, Coins, X, History, Navigation, Undo2, Check, Users, Delete,
+  ChevronDown, ChevronRight
 } from 'lucide-react';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { onSignal, sendSignal } from '@/lib/signals';
@@ -195,6 +196,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
   const [selectedDriverIdForSettlement, setSelectedDriverIdForSettlement] = useState<string | null>(null);
   const [activeDriverIdForMap, setActiveDriverIdForMap] = useState<string | null>(null);
+  const [showOfflineMapDrivers, setShowOfflineMapDrivers] = useState<boolean>(false);
   const [driverForCashReload, setDriverForCashReload] = useState<DriverProfile | null>(null);
   // Sacoche : « Ajouter » de la monnaie, ou « Corriger » le total si le caissier s'est trompé
   const [reloadMode, setReloadMode] = useState<'add' | 'set'>('add');
@@ -1452,50 +1454,98 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                 <span className="text-[10px] font-black text-emerald-400">{onlineDrivers.length} en ligne</span>
               </ColumnHeader>
 
-              <div className="flex-1 overflow-y-auto p-2 space-y-1.5 custom-scrollbar">
+              <div className="flex-1 overflow-y-auto p-2 space-y-2 custom-scrollbar">
                 {mapDrivers.length === 0 ? (
                   <Empty icon={Users} label="Aucun livreur" />
-                ) : mapDrivers.map(d => {
-                  const ov = getDriverOverview(d.id);
-                  const isSel = targetedMapDriver?.id === d.id;
-                  const hasGps = d.latitude != null && d.longitude != null;
-                  const fresh = gpsFresh(d, now);
-                  const progressPct = ov.totalCount > 0 ? Math.round((ov.deliveredCount / ov.totalCount) * 100) : 0;
-                  const state = ov.inTransitCount > 0
-                    ? { label: `${ov.currentStepNumber}/${ov.totalCount}`, cls: 'bg-amber-500 text-slate-950' }
-                    : !d.is_driver_online
-                    ? { label: 'Hors ligne', cls: 'bg-slate-700 text-slate-400' }
-                    : ov.isReturning
-                    ? { label: 'Retour', cls: 'bg-purple-500/30 text-purple-200' }
-                    : { label: 'Libre', cls: 'bg-emerald-500/20 text-emerald-300' };
+                ) : (() => {
+                  const onlineMapDrivers = mapDrivers.filter(d => d.is_driver_online);
+                  const offlineMapDrivers = mapDrivers.filter(d => !d.is_driver_online);
+
+                  const renderMapDriverCard = (d: DriverProfile) => {
+                    const ov = getDriverOverview(d.id);
+                    const isSel = targetedMapDriver?.id === d.id;
+                    const hasGps = d.latitude != null && d.longitude != null;
+                    const fresh = gpsFresh(d, now);
+                    const progressPct = ov.totalCount > 0 ? Math.round((ov.deliveredCount / ov.totalCount) * 100) : 0;
+                    const state = ov.inTransitCount > 0
+                      ? { label: `${ov.currentStepNumber}/${ov.totalCount}`, cls: 'bg-amber-500 text-slate-950' }
+                      : !d.is_driver_online
+                      ? { label: 'Hors ligne', cls: 'bg-slate-700 text-slate-400' }
+                      : ov.isReturning
+                      ? { label: 'Retour', cls: 'bg-purple-500/30 text-purple-200' }
+                      : { label: 'Libre', cls: 'bg-emerald-500/20 text-emerald-300' };
+
+                    return (
+                      <button key={d.id} onClick={() => setActiveDriverIdForMap(d.id)} className={`w-full text-left p-2 border-2 transition-all ${isSel ? 'bg-blue-600/20 border-blue-400' : d.is_driver_online ? 'bg-slate-800/70 border-slate-700 hover:border-slate-500' : 'bg-slate-900/70 border-slate-800 opacity-75 hover:opacity-100'}`}>
+                        <div className="flex justify-between items-center gap-2">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className={`w-2.5 h-2.5 shrink-0 ${fresh ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
+                            <span className="font-black text-sm text-white truncate">{d.customer_name || d.email}</span>
+                          </span>
+                          <span className={`px-1.5 py-0.5 text-[10px] font-black uppercase leading-none shrink-0 ${state.cls}`}>{state.label}</span>
+                        </div>
+                        <div className="mt-1 text-[11px] font-bold text-slate-400 truncate flex items-center gap-1">
+                          <Navigation className={`w-3 h-3 shrink-0 ${fresh ? 'text-emerald-400' : d.is_driver_online ? 'text-amber-400' : 'text-slate-600'}`} />
+                          {driverAddresses[d.id] || (hasGps ? (d.is_driver_online ? '…' : 'Dernière position') : 'Pas de GPS')}
+                          <span className="text-slate-500">· {formatGpsAge(d.location_updated_at, now)}</span>
+                        </div>
+                        {ov.currentOrder && (
+                          <div className="text-[11px] font-black text-amber-300 truncate flex items-center gap-1">
+                            <MapPin className="w-3 h-3 shrink-0" /> #{orderNum(ov.currentOrder)} · {ov.currentOrder.customer_address}
+                          </div>
+                        )}
+                        {ov.totalCount > 0 && (
+                          <div className="w-full h-1 bg-slate-950 mt-1.5 overflow-hidden">
+                            <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${progressPct}%` }} />
+                          </div>
+                        )}
+                      </button>
+                    );
+                  };
 
                   return (
-                    <button key={d.id} onClick={() => setActiveDriverIdForMap(d.id)} className={`w-full text-left p-2 border-2 transition-all ${isSel ? 'bg-blue-600/20 border-blue-400' : d.is_driver_online ? 'bg-slate-800/70 border-slate-700 hover:border-slate-500' : 'bg-slate-900/70 border-slate-800 opacity-75 hover:opacity-100'}`}>
-                      <div className="flex justify-between items-center gap-2">
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className={`w-2.5 h-2.5 shrink-0 ${fresh ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
-                          <span className="font-black text-sm text-white truncate">{d.customer_name || d.email}</span>
-                        </span>
-                        <span className={`px-1.5 py-0.5 text-[10px] font-black uppercase leading-none shrink-0 ${state.cls}`}>{state.label}</span>
+                    <>
+                      {/* Livreurs en ligne */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between px-1">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                            <span className="w-2 h-2 bg-emerald-400 inline-block" /> En ligne
+                          </span>
+                          <span className="text-[10px] font-black text-slate-400 tabular-nums">{onlineMapDrivers.length}</span>
+                        </div>
+                        {onlineMapDrivers.length === 0 ? (
+                          <div className="p-2.5 border border-dashed border-slate-700 text-center text-[11px] font-bold text-slate-500">
+                            Aucun livreur en ligne
+                          </div>
+                        ) : onlineMapDrivers.map(renderMapDriverCard)}
                       </div>
-                      <div className="mt-1 text-[11px] font-bold text-slate-400 truncate flex items-center gap-1">
-                        <Navigation className={`w-3 h-3 shrink-0 ${fresh ? 'text-emerald-400' : d.is_driver_online ? 'text-amber-400' : 'text-slate-600'}`} />
-                        {driverAddresses[d.id] || (hasGps ? (d.is_driver_online ? '…' : 'Dernière position') : 'Pas de GPS')}
-                        <span className="text-slate-500">· {formatGpsAge(d.location_updated_at, now)}</span>
-                      </div>
-                      {ov.currentOrder && (
-                        <div className="text-[11px] font-black text-amber-300 truncate flex items-center gap-1">
-                          <MapPin className="w-3 h-3 shrink-0" /> #{orderNum(ov.currentOrder)} · {ov.currentOrder.customer_address}
+
+                      {/* Tiroir repliable : Livreurs hors ligne (fermé par défaut) */}
+                      {offlineMapDrivers.length > 0 && (
+                        <div className="pt-1 border-t border-slate-800 space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowOfflineMapDrivers(v => !v)}
+                            className="w-full h-9 px-2.5 bg-slate-800/80 hover:bg-slate-800 border border-slate-700 flex items-center justify-between text-left transition-colors"
+                          >
+                            <span className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-400">
+                              {showOfflineMapDrivers ? <ChevronDown className="w-4 h-4 text-slate-300" /> : <ChevronRight className="w-4 h-4 text-slate-300" />}
+                              Hors ligne
+                            </span>
+                            <span className="px-1.5 py-0.5 text-[10px] font-black bg-slate-900 text-slate-300 tabular-nums">
+                              {offlineMapDrivers.length}
+                            </span>
+                          </button>
+                          {showOfflineMapDrivers && (
+                            <div className="space-y-1.5">
+                              {offlineMapDrivers.map(renderMapDriverCard)}
+                            </div>
+                          )}
                         </div>
                       )}
-                      {ov.totalCount > 0 && (
-                        <div className="w-full h-1 bg-slate-950 mt-1.5 overflow-hidden">
-                          <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${progressPct}%` }} />
-                        </div>
-                      )}
-                    </button>
+                    </>
                   );
-                })}
+                })()}
               </div>
             </div>
 
