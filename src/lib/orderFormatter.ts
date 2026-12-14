@@ -626,6 +626,17 @@ export const kitchenCustomerName = (name: unknown): string => {
   return /^client( caisse| web)?$/i.test(n) ? '' : n.slice(0, 40);
 };
 
+/** Source unique de vérité : commande déjà réglée (is_paid ou payment_status). */
+export const isOrderPaid = (order: any): boolean => {
+  if (order?.is_paid === true) return true;
+  const ps = String(order?.payment_status || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  return ps === 'paid' || ps === 'succeeded' || ps === 'completed' || ps === 'paye';
+};
+
 /**
  * Libellé clair du statut de règlement pour le ticket imprimé (livreur + caisse).
  * Évite volontairement les mots-clés écrasés par l'exe d'impression installé
@@ -639,12 +650,7 @@ export const formatOrderPaymentForReceipt = (order: any): string => {
 
   if (ps === 'refunded' || ps === 'rembourse') return 'REMBOURSE';
 
-  const isPaid =
-    order?.is_paid === true ||
-    ps === 'paid' ||
-    ps === 'succeeded' ||
-    ps === 'completed' ||
-    ps === 'paye';
+  const isPaid = isOrderPaid(order);
 
   if (norm.includes('fractionn') || norm.includes('mixte')) {
     const splitLabel = splitPaymentReceiptLabel(rawMethod);
@@ -989,7 +995,7 @@ export const buildReceiptPayloadFromOrder = async (
   // 🟢 Fix : concaténation propre sans saut de ligne accidentel ni résidu de git diff
   const finalOrderType = prefixOrderType ? `${prefixOrderType} - ${rawTypeLabel}` : rawTypeLabel;
 
-  return buildClientReceiptPayload({
+  const payload: any = buildClientReceiptPayload({
     restaurantId: targetRestoId,
     restaurantInfo: restoInfo,
     orderNumber: String(order.order_number || order.number || order.id || '001'),
@@ -1010,6 +1016,15 @@ export const buildReceiptPayloadFromOrder = async (
     groupMapping: optionGroupMapping,
     orderDate: order.created_at ? new Date(order.created_at).toLocaleString('fr-FR') : undefined
   });
+
+  // Bandeau noir cohérent sur TOUTES les impressions & réimpressions de commandes App
+  if (isAppOrder(order)) {
+    const forTime = plannedForLabel(order);
+    payload.topBanner = 'COMMANDE APP';
+    payload.topBannerSub = [isOrderPaid(order) ? 'DÉJÀ PAYÉE' : 'À ENCAISSER', forTime].filter(Boolean).join('\n');
+  }
+
+  return payload;
 };
 /** Commande passée sur l'appli client ? */
 export const isAppOrder = (order: any) => String(order?.order_origin || '').toLowerCase() === 'app';

@@ -15,7 +15,7 @@ import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
 import { onSignal, sendSignal } from '@/lib/signals';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
-import { buildKitchenReceiptPayload, buildReceiptPayloadFromOrder, fetchOptionGroupMapping, kitchenCustomerName, flattenTicketComment, isAppOrder, plannedForLabel } from '@/lib/orderFormatter';
+import { buildKitchenReceiptPayload, buildReceiptPayloadFromOrder, fetchOptionGroupMapping, kitchenCustomerName, flattenTicketComment, isAppOrder, isOrderPaid, plannedForLabel } from '@/lib/orderFormatter';
 import { extractOrderItems } from '@/lib/loadedOrderPricing';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 
@@ -205,7 +205,7 @@ export const printAppOrderTickets = async (order: any, restaurantId: string): Pr
         receipt.customer_name = order.customer_name || '';
         receipt.customer_phone = order.customer_phone || '';
         receipt.topBanner = 'COMMANDE APP';
-        receipt.topBannerSub = [order.is_paid ? 'DÉJÀ PAYÉE' : 'À ENCAISSER', forTime].filter(Boolean).join('\n');
+        receipt.topBannerSub = [isOrderPaid(order) ? 'DÉJÀ PAYÉE' : 'À ENCAISSER', forTime].filter(Boolean).join('\n');
         const res = await api.printReceipt(receipt, getSetting('imprimante_caisse', undefined) || undefined);
         if (!res?.success) toast.error(`Ticket caisse de la commande app ${order.order_number || ''} non imprimé : réimprimez-le depuis le suivi`, { duration: 15000 });
       }
@@ -328,6 +328,8 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
 
     const stopLive = subscribeOrders(restaurantId, (c) => {
       if (c.eventType === 'INSERT') handle(c.new, true);
+      // Commande borne payée après INSERT (TPE / paiement borne) : impression cuisine immédiate (0 requête si non concernée)
+      else if (c.eventType === 'UPDATE' && c.new?.kitchen_print_requested_at && !c.new?.kitchen_printed_at) handle(c.new, false);
       // Direct rétabli après une coupure ou bascule : on rattrape tout de suite ce qui a pu passer
       else if (c.eventType === 'RESYNC' && lastSweep > 0) sweep();
     });
