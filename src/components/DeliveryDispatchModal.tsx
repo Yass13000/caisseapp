@@ -209,6 +209,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [selectedOrderIdsForBatch, setSelectedOrderIdsForBatch] = useState<(string | number)[]>([]);
   const [showBatchAssignModal, setShowBatchAssignModal] = useState<boolean>(false);
   const [assigningOrderId, setAssigningOrderId] = useState<string | number | null>(null);
+  const [confirmCancelIncidentId, setConfirmCancelIncidentId] = useState<string | number | null>(null);
   const [defaultPrepTime, setDefaultPrepTime] = useState<number>(40);
   const [restaurantCoords, setRestaurantCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [now, setNow] = useState<number>(Date.now());
@@ -614,8 +615,12 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         } else if (payload.eventType === 'UPDATE') {
           if (newOrder.order_type_id === DELIVERY_ORDER_TYPE_ID) {
             setOrders(prev => {
-              const exists = prev.some(o => String(o.id) === String(newOrder.id));
-              if (exists) {
+              const prevOrder = prev.find(o => String(o.id) === String(newOrder.id));
+              if (newOrder.delivery_status === 'failed' && prevOrder?.delivery_status !== 'failed') {
+                const detail = newOrder.comment ? ` — ${newOrder.comment}` : '';
+                toast.error(`Incident livraison #${orderNum(newOrder)}${detail}`, { duration: 8000 });
+              }
+              if (prevOrder) {
                 return prev.map(o => String(o.id) === String(newOrder.id) ? { ...o, ...newOrder } : o);
               }
               const ageMs = Date.now() - new Date(newOrder.created_at).getTime();
@@ -710,8 +715,19 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
   const onlineDrivers = useMemo(() => drivers.filter(d => d.is_driver_online), [drivers]);
   const freeDriversCount = useMemo(() => onlineDrivers.filter(d => !driverLoad[d.id]).length, [onlineDrivers, driverLoad]);
-  const lateCount = useMemo(() => [...orders.filter(o => !o.driver_id || o.delivery_status === 'pending'), ...enRouteAll]
-    .filter(o => inDispatchWindow(o, now) && !isCancelled(o) && isLate(o)).length, [orders, enRouteAll, now, isLate]);
+  const incidentCount = useMemo(() => orders.filter(o =>
+    inDispatchWindow(o, now) && !isCancelled(o) && !isDelivered(o) && o.delivery_status === 'failed'
+  ).length, [orders, now]);
+  const lateCount = useMemo(() => {
+    const seen = new Set<string>();
+    return [...orders.filter(o => !o.driver_id || o.delivery_status === 'pending' || o.delivery_status === 'failed'), ...enRouteAll]
+      .filter(o => {
+        const k = String(o.id);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return inDispatchWindow(o, now) && !isCancelled(o) && isLate(o);
+      }).length;
+  }, [orders, enRouteAll, now, isLate]);
 
   // Tournée d'un livreur pour la carte
   const getDriverOverview = useCallback((driverId: string) => {
@@ -834,10 +850,22 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     }
 
     // 2. Assignation : seulement les commandes encore libres (pas de vol de course)
-    const patch: Partial<DeliveryOrder> = { driver_id: driverId, delivery_status: 'in_transit', picked_up_at: new Date().toISOString() };
     const idSet = new Set(ids.map(String));
     const backup = orders.filter(o => idSet.has(String(o.id)));
+    const failedIds = backup
+      .filter(b => b.delivery_status === 'failed' || norm(b.status).includes('echec'))
+      .map(b => b.id);
+    const allFailed = failedIds.length > 0 && failedIds.length === backup.length;
+    const patch: Partial<DeliveryOrder> = {
+      driver_id: driverId,
+      delivery_status: 'in_transit',
+      picked_up_at: new Date().toISOString(),
+      ...(allFailed ? { status: 'En cours' } : {}),
+    };
     patchOrders(ids, patch);
+    if (!allFailed && failedIds.length > 0) {
+      patchOrders(failedIds, { status: 'En cours' });
+    }
 
     const { data: updated, error } = await supabase
       .from('orders')
@@ -852,6 +880,14 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     const failed = error ? backup : backup.filter(b => !okIds.has(String(b.id)));
     if (failed.length > 0) {
       setOrders(prev => prev.map(o => failed.find(b => String(b.id) === String(o.id)) || o));
+    }
+
+    // Si lot mixte contenant des incidents réassignés avec succès, remettre leur statut principal à 'En cours'
+    if (!error && !allFailed && failedIds.length > 0) {
+      const okFailedIds = failedIds.filter(id => okIds.has(String(id)));
+      if (okFailedIds.length > 0) {
+        await supabase.from('orders').update({ status: 'En cours' }).in('id', okFailedIds);
+      }
     }
 
     if (error) {
@@ -877,6 +913,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     updateOrdersSafely([o.id], { delivery_status: 'delivered', delivered_at: new Date().toISOString() }, `#${orderNum(o)} livrée`,
       // Seulement si elle est toujours en cours chez ce livreur (pas déjà livrée, signalée ou retirée)
       q => q.eq('driver_id', o.driver_id).in('delivery_status', ['assigned', 'in_transit']));
+
+  const handleCancelIncident = async (o: DeliveryOrder) => {
+    setConfirmCancelIncidentId(null);
+    await updateOrdersSafely(
+      [o.id],
+      { status: 'Annulée', delivery_status: 'cancelled' },
+      `#${orderNum(o)} annulée`,
+      q => q.eq('delivery_status', 'failed')
+    );
+  };
 
   const toggleBatch = (id: string | number) =>
     setSelectedOrderIdsForBatch(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -1270,9 +1316,19 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
         {/* Indicateurs live + filtres contextuels */}
         <div className="flex items-center gap-2 shrink-0">
+          {incidentCount > 0 && (
+            <button
+              type="button"
+              onClick={() => { setSubTab('dispatch'); setFilterType('failed'); }}
+              title="Voir les incidents de livraison"
+              className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-black tabular-nums bg-red-600 hover:bg-red-500 text-white shadow-sm active:scale-95 transition-colors"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" /> {incidentCount} incident{incidentCount > 1 ? 's' : ''}
+            </button>
+          )}
           {lateCount > 0 && (
             <span title="Commandes en retard" className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-black tabular-nums bg-red-500/20 border border-red-500/40 text-red-300">
-              <AlertTriangle className="w-3.5 h-3.5 text-red-400" /> {lateCount} retard
+              <Clock className="w-3.5 h-3.5 text-red-400" /> {lateCount} retard
             </span>
           )}
           <span title="Livreurs libres / en ligne" className="hidden sm:flex h-8 px-2.5 rounded-lg items-center gap-1.5 text-xs font-black tabular-nums bg-[#090D16] border border-white/[0.08] text-emerald-400">
@@ -1335,6 +1391,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                   const zone = extractZone(order.customer_address);
                   const isChecked = selectedOrderIdsForBatch.includes(order.id);
                   const isIncident = order.delivery_status === 'failed';
+                  const incidentDriver = isIncident && order.driver_id
+                    ? drivers.find(d => String(d.id) === String(order.driver_id))
+                    : null;
                   const late = isLate(order);
 
                   return (
@@ -1370,7 +1429,14 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                           <p className="text-amber-300 text-[11px] pl-5">{order.customer_address_complement}</p>
                         )}
                         {order.comment && (
-                          <p className="text-amber-200 text-[11px] bg-amber-500/10 rounded-lg border-l-2 border-amber-500 px-2 py-1.5 mt-1">{order.comment}</p>
+                          <p className={`text-[11px] rounded-lg border-l-2 px-2 py-1.5 mt-1 ${isIncident ? 'text-red-200 bg-red-500/15 border-red-500 font-black' : 'text-amber-200 bg-amber-500/10 border-amber-500'}`}>
+                            {isIncident && incidentDriver ? `${incidentDriver.customer_name || 'Livreur'} : ` : ''}{order.comment}
+                          </p>
+                        )}
+                        {isIncident && !order.comment && incidentDriver && (
+                          <p className="text-red-200 text-[11px] bg-red-500/15 rounded-lg border-l-2 border-red-500 px-2 py-1.5 mt-1 font-black">
+                            Incident signalé par {incidentDriver.customer_name || 'Livreur'}
+                          </p>
                         )}
                       </div>
 
@@ -1398,10 +1464,40 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                           <button onClick={() => setAssigningOrderId(null)} className="w-full h-8 mt-1.5 rounded-lg bg-white/[0.06] hover:bg-white/10 text-slate-300 text-[11px] font-black uppercase">Annuler</button>
                         </div>
                       ) : (
-                        <div className="px-3 pb-3">
-                          <button onClick={() => setAssigningOrderId(order.id)} className="w-full h-10 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-[0.99] text-white font-black text-xs uppercase flex items-center justify-center gap-1.5 transition-colors">
+                        <div className="px-3 pb-3 flex items-center gap-2">
+                          <button onClick={() => { setConfirmCancelIncidentId(null); setAssigningOrderId(order.id); }} className="flex-1 h-10 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-[0.99] text-white font-black text-xs uppercase flex items-center justify-center gap-1.5 transition-colors">
                             <Send className="w-3.5 h-3.5" /> {isIncident ? 'Réassigner' : 'Assigner'}
                           </button>
+                          {isIncident && (
+                            confirmCancelIncidentId === order.id ? (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelIncident(order)}
+                                  className="h-10 px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase active:scale-95 transition-colors"
+                                >
+                                  Confirmer ?
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelIncidentId(null)}
+                                  className="h-10 w-10 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center active:scale-95"
+                                  title="Annuler"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelIncidentId(order.id)}
+                                className="h-10 px-3 rounded-lg bg-red-500/15 hover:bg-red-600 border border-red-500/40 text-red-300 hover:text-white font-black text-xs uppercase flex items-center gap-1 active:scale-95 transition-colors shrink-0"
+                                title="Annuler définitivement cette commande en incident"
+                              >
+                                <X className="w-3.5 h-3.5" /> Annuler
+                              </button>
+                            )
+                          )}
                         </div>
                       )}
                     </div>
