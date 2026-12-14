@@ -10,6 +10,7 @@ import { subscribeOrders } from '@/lib/ordersLive';
 import { toast } from 'sonner';
 import { scheduledMs } from '@/lib/orderGuards';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
+import { LiveDeliveryMap, type MapDriverItem } from '@/components/LiveDeliveryMap';
 
 interface DriverProfile {
   id: string;
@@ -203,6 +204,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [showBatchAssignModal, setShowBatchAssignModal] = useState<boolean>(false);
   const [assigningOrderId, setAssigningOrderId] = useState<string | number | null>(null);
   const [defaultPrepTime, setDefaultPrepTime] = useState<number>(40);
+  const [restaurantCoords, setRestaurantCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [now, setNow] = useState<number>(Date.now());
   const [loading, setLoading] = useState<boolean>(true);
   const [receivedCashStr, setReceivedCashStr] = useState<string>('');
@@ -235,14 +237,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     return () => clearInterval(t);
   }, []);
 
-  // Géocodage inverse : coordonnées GPS du livreur -> nom de rue (uniquement sur l'onglet Carte)
+  // Géocodage inverse : coordonnées GPS -> nom de rue (uniquement sur l'onglet Carte,
+  // et seulement pour les livreurs en ligne ou le livreur sélectionné)
   useEffect(() => {
     if (subTab !== 'map') return;
     let isMounted = true;
 
     const resolveDriverStreets = async () => {
       for (const d of drivers) {
-        if (!d.latitude || !d.longitude) continue;
+        if (!d.is_driver_online && String(d.id) !== String(activeDriverIdForMap)) continue;
+        if (d.latitude === null || d.latitude === undefined || d.longitude === null || d.longitude === undefined) continue;
         const coordKey = `${Number(d.latitude).toFixed(4)},${Number(d.longitude).toFixed(4)}`;
 
         if (reverseGeoCacheRef.current[coordKey]) {
@@ -271,7 +275,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
     resolveDriverStreets();
     return () => { isMounted = false; };
-  }, [drivers, subTab]);
+  }, [drivers, subTab, activeDriverIdForMap]);
 
   // Fusion profiles + driver_locations
   const mergeDriversAndLocations = useCallback((profilesList: any[], locationsList: any[]): DriverProfile[] => {
@@ -353,7 +357,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           .eq('restaurant_id', activeRestoId),
         supabase
           .from('restaurants')
-          .select('prep_time_delivery')
+          .select('prep_time_delivery, latitude, longitude, address')
           .eq('id', activeRestoId)
           .maybeSingle(),
         supabase
@@ -376,6 +380,13 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
       if (rRes.data?.prep_time_delivery) {
         setDefaultPrepTime(Number(rRes.data.prep_time_delivery));
+      }
+      if (rRes.data) {
+        const rLat = rRes.data.latitude != null ? parseFloat(String(rRes.data.latitude)) : NaN;
+        const rLng = rRes.data.longitude != null ? parseFloat(String(rRes.data.longitude)) : NaN;
+        if (!isNaN(rLat) && !isNaN(rLng)) {
+          setRestaurantCoords({ lat: rLat, lng: rLng });
+        }
       }
 
       const loadedOrders = (oRes.data as DeliveryOrder[]) || [];
@@ -1107,38 +1118,56 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     else toast.error('Uniquement sur la caisse');
   };
 
+  // Livreurs affichés sur la Carte : uniquement les livreurs actifs du restaurant
+  const mapDrivers = useMemo(() => drivers.filter(d => d.is_driver), [drivers]);
+
   const targetedMapDriver = useMemo(() => {
     if (activeDriverIdForMap) {
-      const found = drivers.find(d => String(d.id) === String(activeDriverIdForMap));
+      const found = mapDrivers.find(d => String(d.id) === String(activeDriverIdForMap));
       if (found) return found;
     }
-    return drivers.find(d => d.is_driver_online && d.latitude && d.longitude)
-      || drivers.find(d => d.latitude && d.longitude)
-      || drivers[0]
+    return mapDrivers.find(d => d.is_driver_online && d.latitude != null && d.longitude != null)
+      || mapDrivers.find(d => d.is_driver_online)
+      || mapDrivers.find(d => d.latitude != null && d.longitude != null)
+      || mapDrivers[0]
       || null;
-  }, [activeDriverIdForMap, drivers]);
+  }, [activeDriverIdForMap, mapDrivers]);
 
   const targetedOverview = useMemo(
     () => targetedMapDriver ? getDriverOverview(targetedMapDriver.id) : null,
     [targetedMapDriver, getDriverOverview]
   );
 
-  // Arrondi à ~11 m pour ne pas recharger la carte à chaque tremblement du GPS
-  const mapEmbedUrl = useMemo(() => {
-    if (!targetedMapDriver?.latitude || !targetedMapDriver?.longitude) return '';
-    const lat = Number(targetedMapDriver.latitude).toFixed(4);
-    const lng = Number(targetedMapDriver.longitude).toFixed(4);
-    if (isNaN(Number(lat)) || isNaN(Number(lng))) return '';
+  const mapDriverItems = useMemo<MapDriverItem[]>(() => {
+    return mapDrivers.map(d => {
+      const ov = getDriverOverview(d.id);
+      const fresh = gpsFresh(d, now);
+      return {
+        id: d.id,
+        name: d.customer_name || d.email || 'Livreur',
+        lat: d.latitude != null ? Number(d.latitude) : null,
+        lng: d.longitude != null ? Number(d.longitude) : null,
+        isOnline: d.is_driver_online,
+        isFreshGps: fresh,
+        inTransitCount: ov.inTransitCount,
+        isReturning: ov.isReturning,
+        speedKmh: d.is_driver_online && fresh && d.speed && Number(d.speed) > 0.5
+          ? Math.round(Number(d.speed) * 3.6)
+          : null,
+        gpsAgeLabel: formatGpsAge(d.location_updated_at, now),
+      };
+    });
+  }, [mapDrivers, getDriverOverview, now]);
 
-    if (targetedOverview?.currentOrder?.customer_address) {
-      return `https://maps.google.com/maps?saddr=${lat},${lng}&daddr=${encodeURIComponent(targetedOverview.currentOrder.customer_address)}&output=embed&hl=fr`;
-    }
-    return `https://maps.google.com/maps?q=${lat},${lng}&t=m&z=16&hl=fr&output=embed`;
-  }, [
-    targetedMapDriver?.latitude ? Number(targetedMapDriver.latitude).toFixed(4) : null,
-    targetedMapDriver?.longitude ? Number(targetedMapDriver.longitude).toFixed(4) : null,
-    targetedOverview?.currentOrder?.customer_address
-  ]);
+  const mapDestination = useMemo(() => {
+    const cur = targetedOverview?.currentOrder;
+    if (!cur?.customer_address) return null;
+    return {
+      orderNumber: String(orderNum(cur)),
+      address: cur.customer_address,
+      customerName: cur.customer_name,
+    };
+  }, [targetedOverview?.currentOrder?.id, targetedOverview?.currentOrder?.customer_address]);
 
   const openDriverOnMap = (driverId: string) => {
     setActiveDriverIdForMap(driverId);
@@ -1391,37 +1420,40 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           <div className="h-full grid grid-cols-1 md:grid-cols-12 gap-2 min-h-0">
 
             <div className="md:col-span-4 bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden min-h-0">
-              <ColumnHeader cls="bg-slate-800 text-slate-200" icon={Users} label="Livreurs" count={drivers.length}>
+              <ColumnHeader cls="bg-slate-800 text-slate-200" icon={Users} label="Livreurs" count={mapDrivers.length}>
                 <span className="text-[10px] font-black text-emerald-400">{onlineDrivers.length} en ligne</span>
               </ColumnHeader>
 
               <div className="flex-1 overflow-y-auto p-2 space-y-1.5 custom-scrollbar">
-                {drivers.length === 0 ? (
+                {mapDrivers.length === 0 ? (
                   <Empty icon={Users} label="Aucun livreur" />
-                ) : drivers.map(d => {
+                ) : mapDrivers.map(d => {
                   const ov = getDriverOverview(d.id);
                   const isSel = targetedMapDriver?.id === d.id;
-                  const hasGps = d.latitude !== null && d.longitude !== null && d.latitude !== undefined;
+                  const hasGps = d.latitude != null && d.longitude != null;
+                  const fresh = gpsFresh(d, now);
                   const progressPct = ov.totalCount > 0 ? Math.round((ov.deliveredCount / ov.totalCount) * 100) : 0;
                   const state = ov.inTransitCount > 0
                     ? { label: `${ov.currentStepNumber}/${ov.totalCount}`, cls: 'bg-amber-500 text-slate-950' }
+                    : !d.is_driver_online
+                    ? { label: 'Hors ligne', cls: 'bg-slate-700 text-slate-400' }
                     : ov.isReturning
                     ? { label: 'Retour', cls: 'bg-purple-500/30 text-purple-200' }
                     : { label: 'Libre', cls: 'bg-emerald-500/20 text-emerald-300' };
 
                   return (
-                    <button key={d.id} onClick={() => setActiveDriverIdForMap(d.id)} className={`w-full text-left p-2 border-2 transition-all ${isSel ? 'bg-blue-600/20 border-blue-400' : 'bg-slate-800/70 border-slate-700 hover:border-slate-500'}`}>
+                    <button key={d.id} onClick={() => setActiveDriverIdForMap(d.id)} className={`w-full text-left p-2 border-2 transition-all ${isSel ? 'bg-blue-600/20 border-blue-400' : d.is_driver_online ? 'bg-slate-800/70 border-slate-700 hover:border-slate-500' : 'bg-slate-900/70 border-slate-800 opacity-75 hover:opacity-100'}`}>
                       <div className="flex justify-between items-center gap-2">
                         <span className="flex items-center gap-2 min-w-0">
-                          <span className={`w-2.5 h-2.5 shrink-0 ${gpsFresh(d, now) ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
+                          <span className={`w-2.5 h-2.5 shrink-0 ${fresh ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
                           <span className="font-black text-sm text-white truncate">{d.customer_name || d.email}</span>
                         </span>
                         <span className={`px-1.5 py-0.5 text-[10px] font-black uppercase leading-none shrink-0 ${state.cls}`}>{state.label}</span>
                       </div>
                       <div className="mt-1 text-[11px] font-bold text-slate-400 truncate flex items-center gap-1">
-                        <Navigation className="w-3 h-3 text-emerald-400 shrink-0" />
-                        {driverAddresses[d.id] || (hasGps ? '…' : 'Pas de GPS')}
-                        <span className="text-slate-600">· {formatGpsAge(d.location_updated_at, now)}</span>
+                        <Navigation className={`w-3 h-3 shrink-0 ${fresh ? 'text-emerald-400' : d.is_driver_online ? 'text-amber-400' : 'text-slate-600'}`} />
+                        {driverAddresses[d.id] || (hasGps ? (d.is_driver_online ? '…' : 'Dernière position') : 'Pas de GPS')}
+                        <span className="text-slate-500">· {formatGpsAge(d.location_updated_at, now)}</span>
                       </div>
                       {ov.currentOrder && (
                         <div className="text-[11px] font-black text-amber-300 truncate flex items-center gap-1">
@@ -1440,16 +1472,28 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             </div>
 
             <div className="md:col-span-8 bg-slate-950 border-2 border-slate-700 overflow-hidden flex flex-col min-h-0">
-              {targetedMapDriver ? (
+              {targetedMapDriver ? (() => {
+                const targetFresh = gpsFresh(targetedMapDriver, now);
+                const targetGpsCls = targetFresh
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : targetedMapDriver.is_driver_online
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'bg-slate-700 text-slate-400';
+                const targetSpeedKmh = targetedMapDriver.is_driver_online && targetFresh && targetedMapDriver.speed && Number(targetedMapDriver.speed) > 0.5
+                  ? Math.round(Number(targetedMapDriver.speed) * 3.6)
+                  : null;
+                return (
                 <>
                   <div className="bg-slate-900 p-2 border-b border-slate-700 space-y-2 shrink-0">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="font-black text-base text-white truncate">{targetedMapDriver.customer_name || targetedMapDriver.email}</span>
-                        <span className="px-1.5 py-0.5 text-[10px] font-black bg-emerald-500/20 text-emerald-300 leading-none">{formatGpsAge(targetedMapDriver.location_updated_at, now)}</span>
-                        {targetedMapDriver.speed ? (
-                          <span className="px-1.5 py-0.5 text-[10px] font-black bg-blue-500/20 text-blue-300 leading-none tabular-nums">{Math.round(Number(targetedMapDriver.speed) * 3.6)} km/h</span>
-                        ) : null}
+                        <span className={`px-1.5 py-0.5 text-[10px] font-black leading-none ${targetGpsCls}`}>
+                          {targetedMapDriver.is_driver_online ? formatGpsAge(targetedMapDriver.location_updated_at, now) : 'Hors ligne'}
+                        </span>
+                        {targetSpeedKmh !== null && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-black bg-blue-500/20 text-blue-300 leading-none tabular-nums">{targetSpeedKmh} km/h</span>
+                        )}
                         <span className="px-1.5 py-0.5 text-[10px] font-black bg-purple-500/20 text-purple-300 leading-none tabular-nums" title="Sacoche">
                           <Coins className="w-3 h-3 inline -mt-0.5" /> {money(Number(targetedMapDriver.cash_float || 0))}
                         </span>
@@ -1460,22 +1504,17 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                             <Phone className="w-3.5 h-3.5" /> {targetedMapDriver.phone}
                           </a>
                         )}
-                        {targetedMapDriver.latitude && targetedMapDriver.longitude && (
-                          <a href={`https://www.google.com/maps?q=${targetedMapDriver.latitude},${targetedMapDriver.longitude}`} target="_blank" rel="noreferrer" title="Ouvrir dans Google Maps" className="h-8 w-8 bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center justify-center">
-                            <Navigation className="w-3.5 h-3.5 text-blue-400" />
-                          </a>
-                        )}
                         <button onClick={() => openCashReload(targetedMapDriver)} className="h-8 px-2.5 bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 active:scale-95">
                           <Coins className="w-3.5 h-3.5" /> Sacoche
                         </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs font-black">
-                      <div className="bg-slate-950 border border-emerald-500/40 px-2 py-1.5 flex items-center gap-2 min-w-0">
-                        <Navigation className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-black">
+                      <div className={`bg-slate-950 border px-2 py-1.5 flex items-center gap-2 min-w-0 ${targetFresh ? 'border-emerald-500/40' : 'border-slate-700'}`}>
+                        <Navigation className={`w-4 h-4 shrink-0 ${targetFresh ? 'text-emerald-400' : 'text-slate-500'}`} />
                         <span className="text-white truncate">
-                          {driverAddresses[targetedMapDriver.id] || (targetedMapDriver.latitude
+                          {driverAddresses[targetedMapDriver.id] || (targetedMapDriver.latitude != null
                             ? `${Number(targetedMapDriver.latitude).toFixed(4)}, ${Number(targetedMapDriver.longitude).toFixed(4)}`
                             : 'Pas de signal GPS')}
                         </span>
@@ -1506,16 +1545,27 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     )}
                   </div>
 
-                  <div className="flex-1 w-full relative">
-                    {mapEmbedUrl ? (
-                      <iframe key={mapEmbedUrl} title="Carte" width="100%" height="100%" style={{ border: 0 }} src={mapEmbedUrl} />
-                    ) : (
-                      <Empty icon={Compass} label="Pas de signal GPS" />
-                    )}
+                  <div className="flex-1 w-full relative min-h-[300px]">
+                    <LiveDeliveryMap
+                      drivers={mapDriverItems}
+                      selectedDriverId={targetedMapDriver.id}
+                      onSelectDriver={setActiveDriverIdForMap}
+                      restaurantCoords={restaurantCoords}
+                      destination={mapDestination}
+                    />
                   </div>
                 </>
-              ) : (
-                <Empty icon={Users} label="Choisissez un livreur" />
+                );
+              })() : (
+                <div className="flex-1 w-full relative min-h-[300px]">
+                  <LiveDeliveryMap
+                    drivers={mapDriverItems}
+                    selectedDriverId={null}
+                    onSelectDriver={setActiveDriverIdForMap}
+                    restaurantCoords={restaurantCoords}
+                    destination={null}
+                  />
+                </div>
               )}
             </div>
           </div>
