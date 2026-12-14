@@ -68,7 +68,7 @@ type PayKind = 'cash' | 'card' | 'split' | 'unpaid';
 
 const DELIVERY_ORDER_TYPE_ID = ORDER_TYPE_ID.LIVRAISON;
 // Colonnes strictement nécessaires (évite de télécharger order_details JSONB sur 36 h = -85 % de bande passante)
-const DISPATCH_ORDER_COLUMNS = 'id, order_number, total_price, total_amount, status, delivery_status, driver_id, customer_name, customer_phone, customer_address, customer_address_complement, comment, is_paid, payment_status, payment_method, cash_amount, created_at, scheduled_time, global_prep_time, additional_prep_time, picked_up_at, delivered_at, is_settled, settled_at, order_type_id';
+const DISPATCH_ORDER_COLUMNS = 'id, order_number, total_price, status, delivery_status, driver_id, customer_name, customer_phone, customer_address, customer_address_complement, comment, is_paid, payment_status, payment_method, cash_amount, created_at, scheduled_time, global_prep_time, additional_prep_time, picked_up_at, delivered_at, is_settled, settled_at, order_type_id';
 const DRIVER_LOCATION_COLUMNS = 'driver_id, driver_name, latitude, longitude, heading, speed, updated_at';
 // Commandes à assigner : on n'affiche que les 4 dernières heures
 const DISPATCH_WINDOW_MS = 4 * 60 * 60 * 1000;
