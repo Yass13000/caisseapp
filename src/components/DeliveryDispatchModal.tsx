@@ -176,9 +176,13 @@ const Empty = ({ icon: Icon, label }: { icon: any; label: string }) => (
 );
 
 const ColumnHeader = ({ cls, icon: Icon, label, count, children }: any) => (
-  <div className={`${cls} px-3 h-10 flex items-center justify-between shrink-0`}>
-    <span className="text-xs font-black uppercase tracking-wide flex items-center gap-2">
-      <Icon className="w-4 h-4" /> {label} <span className="opacity-80">({count})</span>
+  <div className="bg-[#161F30] px-3.5 h-12 border-b border-white/[0.08] flex items-center justify-between shrink-0 gap-2">
+    <span className="text-xs font-black uppercase tracking-wider text-slate-100 flex items-center gap-2.5 min-w-0">
+      <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${cls}`}>
+        <Icon className="w-4 h-4" />
+      </span>
+      <span className="truncate">{label}</span>
+      <span className="px-2 py-0.5 rounded-full bg-white/[0.08] text-slate-200 text-[11px] font-black tabular-nums">{count}</span>
     </span>
     {children}
   </div>
@@ -1213,10 +1217,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
   // ── RENDU ──
   const tabBtn = (active: boolean, activeCls: string) =>
-    `h-9 px-3.5 rounded-none text-xs font-black uppercase flex items-center gap-1.5 transition-all active:scale-95 shrink-0 ${active ? `${activeCls} shadow-md` : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`;
+    `h-9 px-3.5 rounded-lg text-xs font-black tracking-wide flex items-center gap-2 transition-all active:scale-95 shrink-0 ${
+      active
+        ? `${activeCls} shadow-lg`
+        : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
+    }`;
 
   const segBtn = (active: boolean) =>
-    `h-7 px-2.5 rounded-none text-[10.5px] font-black uppercase ${active ? 'bg-slate-600 text-white' : 'text-slate-400 hover:text-white'}`;
+    `h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors ${
+      active ? 'bg-white/15 text-white shadow-sm' : 'text-slate-400 hover:text-white'
+    }`;
 
   const settleFin = selectedDriverForSettlement ? getFinancials(selectedDriverForSettlement.id) : null;
   const receivedNum = parseFloat(receivedCashStr.replace(',', '.'));
@@ -1224,36 +1234,54 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const missingCash = settleFin && !isNaN(receivedNum) && receivedCashStr.trim() !== '' ? Math.max(0, settleFin.due - receivedNum) : 0;
 
   return (
-    <div className="flex flex-col h-full w-full bg-[#0f172a] text-slate-100 font-helvetica select-none">
+    <div className="flex flex-col h-full w-full bg-[#090D16] text-slate-100 font-helvetica select-none">
 
-      {/* ── BARRE DU HAUT ── */}
-      <div className="bg-[#1e293b] px-3 h-12 border-b border-slate-700 flex items-center justify-between shrink-0 gap-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+      {/* ── BARRE DU HAUT (Style console Uber / Deliveroo) ── */}
+      <div className="bg-[#111827] px-3.5 h-14 border-b border-white/[0.08] flex items-center justify-between shrink-0 gap-3">
+        {/* Onglets principaux en barre segmentée */}
+        <div className="flex items-center gap-1 bg-[#090D16] p-1 rounded-xl border border-white/[0.08] overflow-x-auto no-scrollbar">
           <button onClick={() => setSubTab('dispatch')} className={tabBtn(subTab === 'dispatch', 'bg-blue-600 text-white')}>
-            <Send className="w-4 h-4" /> Dispatch
+            <Send className="w-3.5 h-3.5" />
+            <span>Dispatch</span>
+            {unassignedOrders.length > 0 && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none tabular-nums ${subTab === 'dispatch' ? 'bg-white/20 text-white' : 'bg-amber-500 text-slate-950'}`}>
+                {unassignedOrders.length}
+              </span>
+            )}
           </button>
           <button onClick={() => setSubTab('map')} className={tabBtn(subTab === 'map', 'bg-amber-500 text-slate-950')}>
-            <Compass className="w-4 h-4" /> Carte
+            <Compass className="w-3.5 h-3.5" />
+            <span>Carte live</span>
+            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none tabular-nums flex items-center gap-1 ${subTab === 'map' ? 'bg-slate-950/20 text-slate-950' : 'bg-emerald-500/15 text-emerald-400'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${onlineDrivers.length > 0 ? (subTab === 'map' ? 'bg-slate-950' : 'bg-emerald-400') : 'bg-slate-500'}`} />
+              {onlineDrivers.length}
+            </span>
           </button>
           <button onClick={() => setSubTab('settlement')} className={tabBtn(subTab === 'settlement', 'bg-[#04B855] text-white')}>
-            <Banknote className="w-4 h-4" /> Caisse livreurs
+            <Banknote className="w-3.5 h-3.5" />
+            <span>Caisse livreurs</span>
+            {settlementDrivers.length > 0 && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none tabular-nums ${subTab === 'settlement' ? 'bg-white/20 text-white' : 'bg-[#04B855]/20 text-emerald-300'}`}>
+                {settlementDrivers.length}
+              </span>
+            )}
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Indicateurs */}
-          <span title="En retard" className={`h-8 px-2 flex items-center gap-1 text-xs font-black tabular-nums ${lateCount > 0 ? 'bg-red-600 text-white' : 'bg-slate-900 text-slate-500'}`}>
-            <AlertTriangle className="w-3.5 h-3.5" /> {lateCount}
-          </span>
-          <span title="À assigner" className="h-8 px-2 flex items-center gap-1 text-xs font-black tabular-nums bg-slate-900 text-amber-400">
-            <Send className="w-3.5 h-3.5" /> {unassignedOrders.length}
-          </span>
-          <span title="Livreurs libres / en ligne" className="h-8 px-2 flex items-center gap-1 text-xs font-black tabular-nums bg-slate-900 text-emerald-400">
+        {/* Indicateurs live + filtres contextuels */}
+        <div className="flex items-center gap-2 shrink-0">
+          {lateCount > 0 && (
+            <span title="Commandes en retard" className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-black tabular-nums bg-red-500/20 border border-red-500/40 text-red-300">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400" /> {lateCount} retard
+            </span>
+          )}
+          <span title="Livreurs libres / en ligne" className="hidden sm:flex h-8 px-2.5 rounded-lg items-center gap-1.5 text-xs font-black tabular-nums bg-[#090D16] border border-white/[0.08] text-emerald-400">
             <Users className="w-3.5 h-3.5" /> {freeDriversCount}/{onlineDrivers.length}
+            <span className="text-[10px] font-bold text-slate-400 hidden lg:inline">libres</span>
           </span>
 
           {subTab === 'dispatch' && (
-            <div className="hidden md:flex items-center bg-slate-900 p-0.5 border border-slate-700 ml-1">
+            <div className="hidden md:flex items-center bg-[#090D16] p-1 rounded-lg border border-white/[0.08]">
               {[['all', 'Toutes'], ['late', 'Retard'], ['cash', 'Argent'], ['failed', 'Incidents']].map(([type, label]) => (
                 <button key={type} onClick={() => setFilterType(type as any)} className={segBtn(filterType === type)}>{label}</button>
               ))}
@@ -1261,45 +1289,45 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           )}
 
           {subTab === 'settlement' && (
-            <div className="flex items-center bg-slate-900 p-0.5 border border-slate-700 ml-1">
+            <div className="flex items-center bg-[#090D16] p-1 rounded-lg border border-white/[0.08]">
               <button onClick={() => setSettlementView('pending')} className={segBtn(settlementView === 'pending')}>À régler</button>
               <button onClick={() => setSettlementView('history')} className={segBtn(settlementView === 'history')}>
-                <History className="w-3 h-3 inline -mt-0.5" /> {pastShifts.length}
+                <History className="w-3 h-3 inline -mt-0.5 mr-1" />{pastShifts.length}
               </button>
             </div>
           )}
 
-          <button onClick={loadInitialData} title="Actualiser" className="h-8 w-8 bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center active:scale-95 ml-1">
+          <button onClick={loadInitialData} title="Actualiser" className="h-9 w-9 rounded-lg bg-[#090D16] hover:bg-white/10 border border-white/[0.08] text-slate-300 hover:text-white flex items-center justify-center active:scale-95 transition-colors">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-blue-400' : ''}`} />
           </button>
         </div>
       </div>
 
       {/* ── CORPS ── */}
-      <div className="flex-1 overflow-hidden p-2">
+      <div className="flex-1 overflow-hidden p-3">
         {loading ? (
           <div className="h-full flex items-center justify-center"><RefreshCw className="w-8 h-8 animate-spin text-blue-500" /></div>
         ) : subTab === 'dispatch' ? (
 
           /* ═══ 1. DISPATCH ═══ */
-          <div className="h-full grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0">
+          <div className="h-full grid grid-cols-1 md:grid-cols-2 gap-3 min-h-0">
 
             {/* À ASSIGNER */}
-            <div className="bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
-              <ColumnHeader cls="bg-amber-500 text-slate-950" icon={Send} label="À assigner" count={unassignedOrders.length}>
+            <div className="bg-[#111827] rounded-2xl border border-white/[0.08] shadow-xl flex flex-col overflow-hidden">
+              <ColumnHeader cls="bg-amber-500/20 text-amber-400" icon={Send} label="À assigner" count={unassignedOrders.length}>
                 {selectedOrderIdsForBatch.length > 0 && (
-                  <div className="flex items-center gap-1">
-                    <button onClick={() => setShowBatchAssignModal(true)} className="h-7 px-2.5 bg-slate-950 text-white text-[11px] font-black uppercase flex items-center gap-1 active:scale-95">
+                  <div className="flex items-center gap-1.5">
+                    <button onClick={() => setShowBatchAssignModal(true)} className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black uppercase flex items-center gap-1.5 active:scale-95 shadow-sm">
                       <Layers className="w-3.5 h-3.5" /> Tournée ({selectedOrderIdsForBatch.length})
                     </button>
-                    <button onClick={() => setSelectedOrderIdsForBatch([])} title="Vider la sélection" className="h-7 w-7 bg-black/20 flex items-center justify-center active:scale-95">
+                    <button onClick={() => setSelectedOrderIdsForBatch([])} title="Vider la sélection" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center active:scale-95">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 )}
               </ColumnHeader>
 
-              <div className="flex-1 overflow-y-auto p-2 space-y-2 custom-scrollbar">
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 custom-scrollbar">
                 {unassignedOrders.length === 0 ? (
                   <Empty icon={CheckCircle2} label="Rien à assigner" />
                 ) : unassignedOrders.map(order => {
@@ -1310,9 +1338,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                   const late = isLate(order);
 
                   return (
-                    <div key={order.id} className={`bg-slate-800/70 border-2 ${isIncident ? 'border-red-500' : isChecked ? 'border-purple-400' : isPicking ? 'border-amber-400' : late ? 'border-red-500/50' : 'border-slate-700'}`}>
-                      <div className="flex items-center justify-between gap-2 px-2 py-1.5 bg-slate-800 border-b border-slate-700">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                    <div key={order.id} className={`bg-[#161F30] rounded-xl border overflow-hidden transition-all border-l-4 ${isIncident ? 'border-red-500/60 border-l-red-500' : isChecked ? 'border-purple-400/60 border-l-purple-400' : isPicking ? 'border-amber-400/60 border-l-amber-400' : late ? 'border-red-500/40 border-l-red-500' : 'border-white/[0.08] border-l-amber-500'}`}>
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white/[0.03] border-b border-white/[0.06]">
+                        <div className="flex items-center gap-2 min-w-0">
                           <button onClick={() => toggleBatch(order.id)} className="text-slate-400 hover:text-white shrink-0" title="Ajouter à une tournée">
                             {isChecked ? <CheckSquare className="w-5 h-5 text-purple-400" /> : <Square className="w-5 h-5" />}
                           </button>
@@ -1320,59 +1348,61 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                           <span className="text-sm font-black text-slate-300 tabular-nums">{money(orderTotal(order))}</span>
                           <PayBadge order={order} />
                           {zone && (
-                            <button onClick={() => toggleZone(zone)} title="Sélectionner toute la zone" className="px-1.5 py-0.5 text-[9px] font-black leading-none bg-purple-500/20 text-purple-300 hover:bg-purple-500/40">
+                            <button onClick={() => toggleZone(zone)} title="Sélectionner toute la zone" className="px-2 py-0.5 rounded-full text-[10px] font-black leading-none bg-purple-500/20 text-purple-300 hover:bg-purple-500/35">
                               {zone}
                             </button>
                           )}
-                          {isIncident && <span className="px-1.5 py-0.5 text-[9px] font-black leading-none bg-red-600 text-white">INCIDENT</span>}
+                          {isIncident && <span className="px-2 py-0.5 rounded-full text-[10px] font-black leading-none bg-red-600 text-white">INCIDENT</span>}
                         </div>
                         <TimerBadge order={order} now={now} defaultPrepTime={defaultPrepTime} />
                       </div>
 
-                      <div className="px-2.5 py-2 text-xs font-bold space-y-0.5">
+                      <div className="px-3 py-2.5 text-xs font-bold space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-white font-black truncate">{order.customer_name || 'Client'}</span>
                           {order.customer_phone && <span className="text-slate-400 tabular-nums shrink-0">{order.customer_phone}</span>}
                         </div>
-                        <p className="text-slate-300 flex items-start gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+                        <p className="text-slate-300 flex items-start gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                           <span className="break-words">{order.customer_address || 'Adresse manquante'}</span>
                         </p>
                         {order.customer_address_complement && (
-                          <p className="text-amber-400 text-[11px] pl-[18px]">{order.customer_address_complement}</p>
+                          <p className="text-amber-300 text-[11px] pl-5">{order.customer_address_complement}</p>
                         )}
                         {order.comment && (
-                          <p className="text-amber-200 text-[11px] bg-amber-500/10 border-l-2 border-amber-500 px-1.5 py-1 mt-1">{order.comment}</p>
+                          <p className="text-amber-200 text-[11px] bg-amber-500/10 rounded-lg border-l-2 border-amber-500 px-2 py-1.5 mt-1">{order.comment}</p>
                         )}
                       </div>
 
                       {isPicking ? (
-                        <div className="px-2 pb-2">
+                        <div className="px-3 pb-3">
                           {driversForPicker.length === 0 && (
-                            <div className="h-11 flex items-center justify-center gap-1.5 bg-slate-950 text-slate-500 text-[11px] font-black uppercase">
+                            <div className="h-11 rounded-lg flex items-center justify-center gap-1.5 bg-[#090D16] text-slate-500 text-[11px] font-black uppercase">
                               <Users className="w-4 h-4" /> Aucun livreur en ligne
                             </div>
                           )}
-                          <div className="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto custom-scrollbar">
+                          <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto custom-scrollbar">
                             {driversForPicker.map(d => {
                               const load = driverLoad[d.id] || 0;
                               return (
-                                <button key={d.id} onClick={() => handleAssign([order.id], d.id)} className={`h-11 px-2 text-left text-xs font-black flex items-center justify-between gap-1 border active:scale-95 ${d.is_driver_online ? 'bg-slate-900 border-slate-600 text-white hover:bg-blue-600' : 'bg-slate-900/60 border-slate-800 text-slate-500 hover:bg-slate-700'}`}>
+                                <button key={d.id} onClick={() => handleAssign([order.id], d.id)} className={`h-11 px-2.5 rounded-lg text-left text-xs font-black flex items-center justify-between gap-1 border active:scale-95 transition-colors ${d.is_driver_online ? 'bg-[#090D16] border-white/15 text-white hover:bg-blue-600 hover:border-blue-400' : 'bg-[#090D16]/60 border-white/5 text-slate-500 hover:bg-slate-800'}`}>
                                   <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className={`w-2 h-2 shrink-0 ${d.is_driver_online ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+                                    <span className={`w-2 h-2 rounded-full shrink-0 ${d.is_driver_online ? 'bg-emerald-400' : 'bg-slate-600'}`} />
                                     <span className="truncate">{d.customer_name || d.email}</span>
                                   </span>
-                                  <span className={`px-1.5 text-[10px] tabular-nums shrink-0 ${load ? 'bg-blue-500/30 text-blue-200' : 'bg-emerald-500/20 text-emerald-300'}`}>{load || 'libre'}</span>
+                                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] tabular-nums shrink-0 ${load ? 'bg-blue-500/25 text-blue-200' : 'bg-emerald-500/20 text-emerald-300'}`}>{load || 'libre'}</span>
                                 </button>
                               );
                             })}
                           </div>
-                          <button onClick={() => setAssigningOrderId(null)} className="w-full h-8 mt-1 bg-slate-800 text-slate-400 text-[11px] font-black uppercase">Annuler</button>
+                          <button onClick={() => setAssigningOrderId(null)} className="w-full h-8 mt-1.5 rounded-lg bg-white/[0.06] hover:bg-white/10 text-slate-300 text-[11px] font-black uppercase">Annuler</button>
                         </div>
                       ) : (
-                        <button onClick={() => setAssigningOrderId(order.id)} className="w-full h-10 bg-blue-600 hover:bg-blue-500 active:scale-[0.99] text-white font-black text-xs uppercase flex items-center justify-center gap-1.5">
-                          <Send className="w-3.5 h-3.5" /> {isIncident ? 'Réassigner' : 'Assigner'}
-                        </button>
+                        <div className="px-3 pb-3">
+                          <button onClick={() => setAssigningOrderId(order.id)} className="w-full h-10 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-[0.99] text-white font-black text-xs uppercase flex items-center justify-center gap-1.5 transition-colors">
+                            <Send className="w-3.5 h-3.5" /> {isIncident ? 'Réassigner' : 'Assigner'}
+                          </button>
+                        </div>
                       )}
                     </div>
                   );
@@ -1381,57 +1411,57 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             </div>
 
             {/* EN ROUTE — GROUPÉ PAR LIVREUR */}
-            <div className="bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
-              <ColumnHeader cls="bg-blue-600 text-white" icon={Bike} label="En route" count={enRouteFiltered.length} />
+            <div className="bg-[#111827] rounded-2xl border border-white/[0.08] shadow-xl flex flex-col overflow-hidden">
+              <ColumnHeader cls="bg-blue-500/20 text-blue-400" icon={Bike} label="En route" count={enRouteFiltered.length} />
 
-              <div className="flex-1 overflow-y-auto p-2 space-y-2 custom-scrollbar">
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 custom-scrollbar">
                 {tours.length === 0 ? (
                   <Empty icon={Bike} label="Aucune course en route" />
                 ) : tours.map(({ driverId, driver, orders: list }) => {
                   const hasGps = gpsFresh(driver, now);
                   return (
-                    <div key={driverId} className="border-2 border-slate-700 bg-slate-800/50">
-                      <div className="flex items-center justify-between gap-2 px-2 h-10 bg-slate-800 border-b border-slate-700">
-                        <button onClick={() => openDriverOnMap(driverId)} className="flex items-center gap-2 min-w-0 hover:text-amber-300" title="Voir sur la carte">
-                          <Bike className="w-4 h-4 text-blue-400 shrink-0" />
+                    <div key={driverId} className="rounded-xl border border-white/[0.08] bg-[#161F30] overflow-hidden">
+                      <div className="flex items-center justify-between gap-2 px-3 h-11 bg-white/[0.03] border-b border-white/[0.06]">
+                        <button onClick={() => openDriverOnMap(driverId)} className="flex items-center gap-2 min-w-0 hover:text-amber-300 transition-colors" title="Voir sur la carte">
+                          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${hasGps ? 'bg-emerald-400' : 'bg-amber-400'}`} />
                           <span className="font-black text-sm text-white truncate">{driver?.customer_name || 'Livreur'}</span>
-                          <span className="px-1.5 py-0.5 text-[10px] font-black bg-blue-600 text-white leading-none">{list.length}</span>
-                          <span className={`text-[10px] font-black ${hasGps ? 'text-emerald-400' : 'text-slate-500'}`}>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white leading-none">{list.length}</span>
+                          <span className={`text-[10px] font-bold ${hasGps ? 'text-emerald-400' : 'text-slate-500'}`}>
                             {formatGpsAge(driver?.location_updated_at, now)}
                           </span>
                         </button>
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           {driver?.phone && (
-                            <a href={`tel:${driver.phone}`} title={driver.phone} className="h-7 px-2 bg-emerald-600 text-white text-[10px] font-black flex items-center gap-1 tabular-nums">
+                            <a href={`tel:${driver.phone}`} title={driver.phone} className="h-7 px-2.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[10px] font-black flex items-center gap-1 tabular-nums">
                               <Phone className="w-3 h-3" /> {driver.phone}
                             </a>
                           )}
-                          <button onClick={() => openDriverOnMap(driverId)} title="Carte" className="h-7 w-7 bg-slate-700 hover:bg-slate-600 flex items-center justify-center">
+                          <button onClick={() => openDriverOnMap(driverId)} title="Voir sur la carte" className="h-7 w-7 rounded-lg bg-white/[0.08] hover:bg-white/15 flex items-center justify-center">
                             <Navigation className="w-3.5 h-3.5 text-amber-300" />
                           </button>
                         </div>
                       </div>
 
-                      <div className="divide-y divide-slate-700/70">
+                      <div className="divide-y divide-white/[0.06]">
                         {list.map((order, idx) => (
-                          <div key={order.id} className="px-2 py-1.5 flex items-center gap-2">
-                            <span className={`w-5 h-5 shrink-0 flex items-center justify-center text-[10px] font-black ${idx === 0 ? 'bg-amber-500 text-slate-950' : 'bg-slate-700 text-slate-300'}`}>{idx + 1}</span>
+                          <div key={order.id} className="px-3 py-2 flex items-center gap-2.5">
+                            <span className={`w-6 h-6 rounded-full shrink-0 flex items-center justify-center text-[11px] font-black ${idx === 0 ? 'bg-amber-500 text-slate-950' : 'bg-white/10 text-slate-300'}`}>{idx + 1}</span>
                             <div className="min-w-0 flex-1 text-xs font-bold">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-black text-white">#{orderNum(order)}</span>
                                 <span className="text-slate-300 tabular-nums">{money(orderTotal(order))}</span>
                                 <PayBadge order={order} />
                                 <TimerBadge order={order} now={now} defaultPrepTime={defaultPrepTime} />
                               </div>
-                              <p className="text-slate-400 truncate">
+                              <p className="text-slate-400 truncate mt-0.5">
                                 {order.customer_address || 'Adresse manquante'}
-                                {order.customer_address_complement && <span className="text-amber-400"> · {order.customer_address_complement}</span>}
+                                {order.customer_address_complement && <span className="text-amber-300"> · {order.customer_address_complement}</span>}
                               </p>
                             </div>
-                            <button onClick={() => handleMarkDelivered(order)} title="Marquer livrée" className="h-9 px-2.5 bg-[#04B855] hover:bg-[#039d48] text-white text-[11px] font-black uppercase flex items-center gap-1 active:scale-95 shrink-0">
+                            <button onClick={() => handleMarkDelivered(order)} title="Marquer livrée" className="h-9 px-3 rounded-lg bg-[#04B855] hover:bg-[#039d48] text-white text-[11px] font-black uppercase flex items-center gap-1 active:scale-95 shrink-0">
                               <Check className="w-4 h-4" /> Livrée
                             </button>
-                            <button onClick={() => handleUnassign(order)} title="Remettre à assigner" className="h-9 w-9 bg-slate-700 hover:bg-red-600 text-slate-200 flex items-center justify-center active:scale-95 shrink-0">
+                            <button onClick={() => handleUnassign(order)} title="Remettre à assigner" className="h-9 w-9 rounded-lg bg-white/[0.07] hover:bg-red-600 text-slate-300 hover:text-white flex items-center justify-center active:scale-95 shrink-0 transition-colors">
                               <Undo2 className="w-4 h-4" />
                             </button>
                           </div>
@@ -1446,15 +1476,15 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
         ) : subTab === 'map' ? (
 
-          /* ═══ 2. CARTE ═══ */
-          <div className="h-full grid grid-cols-1 md:grid-cols-12 gap-2 min-h-0">
+          /* ═══ 2. CARTE LIVE (Style Uber Eats / Deliveroo) ═══ */
+          <div className="h-full grid grid-cols-1 md:grid-cols-12 gap-3 min-h-0">
 
-            <div className="md:col-span-4 bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden min-h-0">
-              <ColumnHeader cls="bg-slate-800 text-slate-200" icon={Users} label="Livreurs" count={mapDrivers.length}>
-                <span className="text-[10px] font-black text-emerald-400">{onlineDrivers.length} en ligne</span>
+            <div className="md:col-span-4 xl:col-span-3 bg-[#111827] rounded-2xl border border-white/[0.08] shadow-xl flex flex-col overflow-hidden min-h-0">
+              <ColumnHeader cls="bg-emerald-500/20 text-emerald-400" icon={Users} label="Flotte" count={mapDrivers.length}>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-[10px] font-black text-emerald-400">{onlineDrivers.length} en ligne</span>
               </ColumnHeader>
 
-              <div className="flex-1 overflow-y-auto p-2 space-y-2 custom-scrollbar">
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 custom-scrollbar">
                 {mapDrivers.length === 0 ? (
                   <Empty icon={Users} label="Aucun livreur" />
                 ) : (() => {
@@ -1470,33 +1500,33 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     const state = ov.inTransitCount > 0
                       ? { label: `${ov.currentStepNumber}/${ov.totalCount}`, cls: 'bg-amber-500 text-slate-950' }
                       : !d.is_driver_online
-                      ? { label: 'Hors ligne', cls: 'bg-slate-700 text-slate-400' }
+                      ? { label: 'Hors ligne', cls: 'bg-white/10 text-slate-400' }
                       : ov.isReturning
-                      ? { label: 'Retour', cls: 'bg-purple-500/30 text-purple-200' }
+                      ? { label: 'Retour', cls: 'bg-purple-500/25 text-purple-200' }
                       : { label: 'Libre', cls: 'bg-emerald-500/20 text-emerald-300' };
 
                     return (
-                      <button key={d.id} onClick={() => setActiveDriverIdForMap(d.id)} className={`w-full text-left p-2 border-2 transition-all ${isSel ? 'bg-blue-600/20 border-blue-400' : d.is_driver_online ? 'bg-slate-800/70 border-slate-700 hover:border-slate-500' : 'bg-slate-900/70 border-slate-800 opacity-75 hover:opacity-100'}`}>
+                      <button key={d.id} onClick={() => setActiveDriverIdForMap(d.id)} className={`w-full text-left p-2.5 rounded-xl border transition-all ${isSel ? 'bg-blue-600/20 border-blue-400 shadow-md' : d.is_driver_online ? 'bg-[#161F30] border-white/[0.08] hover:border-white/25' : 'bg-[#0D1320] border-white/[0.05] opacity-75 hover:opacity-100'}`}>
                         <div className="flex justify-between items-center gap-2">
                           <span className="flex items-center gap-2 min-w-0">
-                            <span className={`w-2.5 h-2.5 shrink-0 ${fresh ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
+                            <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${fresh ? 'bg-emerald-400' : d.is_driver_online ? 'bg-amber-400' : 'bg-slate-600'}`} />
                             <span className="font-black text-sm text-white truncate">{d.customer_name || d.email}</span>
                           </span>
-                          <span className={`px-1.5 py-0.5 text-[10px] font-black uppercase leading-none shrink-0 ${state.cls}`}>{state.label}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase leading-none shrink-0 ${state.cls}`}>{state.label}</span>
                         </div>
-                        <div className="mt-1 text-[11px] font-bold text-slate-400 truncate flex items-center gap-1">
+                        <div className="mt-1.5 text-[11px] font-bold text-slate-400 truncate flex items-center gap-1.5">
                           <Navigation className={`w-3 h-3 shrink-0 ${fresh ? 'text-emerald-400' : d.is_driver_online ? 'text-amber-400' : 'text-slate-600'}`} />
                           {driverAddresses[d.id] || (hasGps ? (d.is_driver_online ? '…' : 'Dernière position') : 'Pas de GPS')}
                           <span className="text-slate-500">· {formatGpsAge(d.location_updated_at, now)}</span>
                         </div>
                         {ov.currentOrder && (
-                          <div className="text-[11px] font-black text-amber-300 truncate flex items-center gap-1">
+                          <div className="mt-1 text-[11px] font-black text-amber-300 truncate flex items-center gap-1.5">
                             <MapPin className="w-3 h-3 shrink-0" /> #{orderNum(ov.currentOrder)} · {ov.currentOrder.customer_address}
                           </div>
                         )}
                         {ov.totalCount > 0 && (
-                          <div className="w-full h-1 bg-slate-950 mt-1.5 overflow-hidden">
-                            <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${progressPct}%` }} />
+                          <div className="w-full h-1.5 rounded-full bg-slate-950 mt-2 overflow-hidden">
+                            <div className="h-full rounded-full bg-emerald-500 transition-all duration-300" style={{ width: `${progressPct}%` }} />
                           </div>
                         )}
                       </button>
@@ -1509,12 +1539,12 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between px-1">
                           <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                            <span className="w-2 h-2 bg-emerald-400 inline-block" /> En ligne
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> En ligne
                           </span>
                           <span className="text-[10px] font-black text-slate-400 tabular-nums">{onlineMapDrivers.length}</span>
                         </div>
                         {onlineMapDrivers.length === 0 ? (
-                          <div className="p-2.5 border border-dashed border-slate-700 text-center text-[11px] font-bold text-slate-500">
+                          <div className="p-3 rounded-xl border border-dashed border-white/10 text-center text-[11px] font-bold text-slate-500">
                             Aucun livreur en ligne
                           </div>
                         ) : onlineMapDrivers.map(renderMapDriverCard)}
@@ -1522,17 +1552,17 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
                       {/* Tiroir repliable : Livreurs hors ligne (fermé par défaut) */}
                       {offlineMapDrivers.length > 0 && (
-                        <div className="pt-1 border-t border-slate-800 space-y-1.5">
+                        <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
                           <button
                             type="button"
                             onClick={() => setShowOfflineMapDrivers(v => !v)}
-                            className="w-full h-9 px-2.5 bg-slate-800/80 hover:bg-slate-800 border border-slate-700 flex items-center justify-between text-left transition-colors"
+                            className="w-full h-9 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] flex items-center justify-between text-left transition-colors"
                           >
                             <span className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-400">
                               {showOfflineMapDrivers ? <ChevronDown className="w-4 h-4 text-slate-300" /> : <ChevronRight className="w-4 h-4 text-slate-300" />}
                               Hors ligne
                             </span>
-                            <span className="px-1.5 py-0.5 text-[10px] font-black bg-slate-900 text-slate-300 tabular-nums">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-white/10 text-slate-300 tabular-nums">
                               {offlineMapDrivers.length}
                             </span>
                           </button>
@@ -1549,57 +1579,62 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               </div>
             </div>
 
-            <div className="md:col-span-8 bg-slate-950 border-2 border-slate-700 overflow-hidden flex flex-col min-h-0">
+            <div className="md:col-span-8 xl:col-span-9 bg-[#111827] rounded-2xl border border-white/[0.08] shadow-xl overflow-hidden flex flex-col min-h-0">
               {targetedMapDriver ? (() => {
                 const targetFresh = gpsFresh(targetedMapDriver, now);
                 const targetGpsCls = targetFresh
                   ? 'bg-emerald-500/20 text-emerald-300'
                   : targetedMapDriver.is_driver_online
                   ? 'bg-amber-500/20 text-amber-300'
-                  : 'bg-slate-700 text-slate-400';
+                  : 'bg-white/10 text-slate-400';
                 const targetSpeedKmh = targetedMapDriver.is_driver_online && targetFresh && targetedMapDriver.speed && Number(targetedMapDriver.speed) > 0.5
                   ? Math.round(Number(targetedMapDriver.speed) * 3.6)
                   : null;
+                const initials = String(targetedMapDriver.customer_name || targetedMapDriver.email || 'L').trim().slice(0, 2).toUpperCase();
                 return (
                 <>
-                  <div className="bg-slate-900 p-2 border-b border-slate-700 space-y-2 shrink-0">
+                  <div className="bg-[#161F30] p-3 border-b border-white/[0.08] space-y-2.5 shrink-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="relative w-9 h-9 rounded-full bg-blue-600/25 border border-blue-400/40 flex items-center justify-center text-xs font-black text-blue-200 shrink-0">
+                          {initials}
+                          <span className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#161F30] ${targetFresh ? 'bg-emerald-400' : targetedMapDriver.is_driver_online ? 'bg-amber-400' : 'bg-slate-500'}`} />
+                        </div>
                         <span className="font-black text-base text-white truncate">{targetedMapDriver.customer_name || targetedMapDriver.email}</span>
-                        <span className={`px-1.5 py-0.5 text-[10px] font-black leading-none ${targetGpsCls}`}>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black leading-none ${targetGpsCls}`}>
                           {targetedMapDriver.is_driver_online ? formatGpsAge(targetedMapDriver.location_updated_at, now) : 'Hors ligne'}
                         </span>
                         {targetSpeedKmh !== null && (
-                          <span className="px-1.5 py-0.5 text-[10px] font-black bg-blue-500/20 text-blue-300 leading-none tabular-nums">{targetSpeedKmh} km/h</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-500/20 text-blue-300 leading-none tabular-nums">{targetSpeedKmh} km/h</span>
                         )}
-                        <span className="px-1.5 py-0.5 text-[10px] font-black bg-purple-500/20 text-purple-300 leading-none tabular-nums" title="Sacoche">
-                          <Coins className="w-3 h-3 inline -mt-0.5" /> {money(Number(targetedMapDriver.cash_float || 0))}
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-500/20 text-purple-300 leading-none tabular-nums" title="Sacoche">
+                          <Coins className="w-3 h-3 inline -mt-0.5 mr-0.5" />{money(Number(targetedMapDriver.cash_float || 0))}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {targetedMapDriver.phone && (
-                          <a href={`tel:${targetedMapDriver.phone}`} className="h-8 px-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1 tabular-nums">
+                          <a href={`tel:${targetedMapDriver.phone}`} className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 tabular-nums transition-colors">
                             <Phone className="w-3.5 h-3.5" /> {targetedMapDriver.phone}
                           </a>
                         )}
-                        <button onClick={() => openCashReload(targetedMapDriver)} className="h-8 px-2.5 bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 active:scale-95">
+                        <button onClick={() => openCashReload(targetedMapDriver)} className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-colors">
                           <Coins className="w-3.5 h-3.5" /> Sacoche
                         </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-black">
-                      <div className={`bg-slate-950 border px-2 py-1.5 flex items-center gap-2 min-w-0 ${targetFresh ? 'border-emerald-500/40' : 'border-slate-700'}`}>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-bold">
+                      <div className={`bg-[#090D16] rounded-xl border px-3 py-2 flex items-center gap-2 min-w-0 ${targetFresh ? 'border-emerald-500/35' : 'border-white/[0.07]'}`}>
                         <Navigation className={`w-4 h-4 shrink-0 ${targetFresh ? 'text-emerald-400' : 'text-slate-500'}`} />
-                        <span className="text-white truncate">
+                        <span className="text-slate-100 truncate">
                           {driverAddresses[targetedMapDriver.id] || (targetedMapDriver.latitude != null
                             ? `${Number(targetedMapDriver.latitude).toFixed(4)}, ${Number(targetedMapDriver.longitude).toFixed(4)}`
                             : 'Pas de signal GPS')}
                         </span>
                       </div>
-                      <div className={`bg-slate-950 border px-2 py-1.5 flex items-center gap-2 min-w-0 ${targetedOverview?.currentOrder ? 'border-amber-500/50' : 'border-slate-800'}`}>
+                      <div className={`bg-[#090D16] rounded-xl border px-3 py-2 flex items-center gap-2 min-w-0 ${targetedOverview?.currentOrder ? 'border-amber-500/45' : 'border-white/[0.07]'}`}>
                         <MapPin className={`w-4 h-4 shrink-0 ${targetedOverview?.currentOrder ? 'text-amber-400' : 'text-slate-600'}`} />
-                        <span className={`truncate ${targetedOverview?.currentOrder ? 'text-white' : 'text-slate-500'}`}>
+                        <span className={`truncate ${targetedOverview?.currentOrder ? 'text-white font-black' : 'text-slate-500'}`}>
                           {targetedOverview?.currentOrder
                             ? `#${orderNum(targetedOverview.currentOrder)} · ${targetedOverview.currentOrder.customer_address || '?'}${targetedOverview.currentOrder.customer_address_complement ? ` (${targetedOverview.currentOrder.customer_address_complement})` : ''}`
                             : targetedOverview?.isReturning ? 'Retour au restaurant' : 'Aucune course'}
@@ -1608,14 +1643,14 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     </div>
 
                     {targetedOverview && targetedOverview.totalCount > 0 && (
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                         {targetedOverview.deliveredOrders.map(ord => (
-                          <span key={ord.id} className="px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-black shrink-0 flex items-center gap-1">
+                          <span key={ord.id} className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-black shrink-0 flex items-center gap-1">
                             <Check className="w-3 h-3" /> #{orderNum(ord)}
                           </span>
                         ))}
                         {targetedOverview.inTransitOrders.map((ord, idx) => (
-                          <span key={ord.id} className={`px-1.5 py-0.5 text-[10px] font-black shrink-0 flex items-center gap-1 ${idx === 0 ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300 border border-slate-700'}`}>
+                          <span key={ord.id} className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 flex items-center gap-1 ${idx === 0 ? 'bg-amber-500 text-slate-950' : 'bg-white/10 text-slate-300'}`}>
                             {idx === 0 ? <Bike className="w-3 h-3" /> : <span className="tabular-nums">{idx + 1}</span>} #{orderNum(ord)}
                           </span>
                         ))}
@@ -1651,25 +1686,25 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         ) : settlementView === 'pending' ? (
 
           /* ═══ 3. CAISSE LIVREURS ═══ */
-          <div className="h-full grid grid-cols-1 md:grid-cols-3 gap-2 min-h-0">
-            <div className="bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
-              <ColumnHeader cls="bg-[#04B855] text-white" icon={Banknote} label="À régler" count={settlementDrivers.length} />
-              <div className="flex-1 overflow-y-auto p-2 space-y-1.5 custom-scrollbar">
+          <div className="h-full grid grid-cols-1 md:grid-cols-3 gap-3 min-h-0">
+            <div className="bg-[#111827] rounded-2xl border border-white/[0.08] shadow-xl flex flex-col overflow-hidden">
+              <ColumnHeader cls="bg-[#04B855]/20 text-emerald-400" icon={Banknote} label="À régler" count={settlementDrivers.length} />
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2 custom-scrollbar">
                 {settlementDrivers.length === 0 ? (
                   <Empty icon={CheckCircle2} label="Tout est réglé" />
                 ) : settlementDrivers.map(d => {
                   const fin = getFinancials(d.id);
                   const isSel = selectedDriverForSettlement?.id === d.id;
                   return (
-                    <button key={d.id} onClick={() => selectDriverForSettlement(d.id)} className={`w-full text-left p-2.5 border-2 ${isSel ? 'bg-blue-600 border-blue-400 text-white' : 'bg-slate-800/70 border-slate-700 hover:border-slate-500'}`}>
+                    <button key={d.id} onClick={() => selectDriverForSettlement(d.id)} className={`w-full text-left p-3 rounded-xl border transition-all ${isSel ? 'bg-blue-600/20 border-blue-400 text-white shadow-md' : 'bg-[#161F30] border-white/[0.08] hover:border-white/25'}`}>
                       <div className="flex justify-between items-center font-black text-sm gap-2">
-                        <span className="truncate">{d.customer_name || d.email}</span>
-                        <span className={`tabular-nums shrink-0 ${isSel ? 'text-white' : 'text-amber-400'}`}>{money(fin.due)}</span>
+                        <span className="truncate text-white">{d.customer_name || d.email}</span>
+                        <span className={`tabular-nums shrink-0 text-base ${isSel ? 'text-emerald-300' : 'text-amber-400'}`}>{money(fin.due)}</span>
                       </div>
-                      <div className="flex items-center gap-1.5 mt-1 text-[10px] font-black">
-                        <span className="px-1 bg-slate-950/60">{fin.count} livrée(s)</span>
-                        {fin.inTransitCount > 0 && <span className="px-1 bg-blue-500/30 text-blue-200">{fin.inTransitCount} en route</span>}
-                        {fin.unpaid.length > 0 && <span className="px-1 bg-red-600 text-white">{fin.unpaid.length} non payée(s)</span>}
+                      <div className="flex items-center gap-1.5 mt-1.5 text-[10px] font-black flex-wrap">
+                        <span className="px-2 py-0.5 rounded-full bg-white/[0.07] text-slate-300">{fin.count} livrée(s)</span>
+                        {fin.inTransitCount > 0 && <span className="px-2 py-0.5 rounded-full bg-blue-500/25 text-blue-200">{fin.inTransitCount} en route</span>}
+                        {fin.unpaid.length > 0 && <span className="px-2 py-0.5 rounded-full bg-red-600 text-white">{fin.unpaid.length} non payée(s)</span>}
                       </div>
                     </button>
                   );
@@ -1677,27 +1712,27 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               </div>
             </div>
 
-            <div className="md:col-span-2 bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden min-h-0">
+            <div className="md:col-span-2 bg-[#111827] rounded-2xl border border-white/[0.08] shadow-xl flex flex-col overflow-hidden min-h-0">
               {selectedDriverForSettlement && settleFin ? (
                 <>
-                  <div className="flex justify-between items-center px-3 h-11 bg-slate-800 border-b border-slate-700 shrink-0">
+                  <div className="flex justify-between items-center px-4 h-12 bg-[#161F30] border-b border-white/[0.08] shrink-0">
                     <span className="text-base font-black text-white truncate">{selectedDriverForSettlement.customer_name || selectedDriverForSettlement.email}</span>
-                    <button onClick={() => openCashReload(selectedDriverForSettlement)} className="h-8 px-2.5 bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 active:scale-95">
+                    <button onClick={() => openCashReload(selectedDriverForSettlement)} className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-colors">
                       <Coins className="w-3.5 h-3.5" /> Sacoche
                     </button>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto p-3 space-y-3 custom-scrollbar">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="flex-1 overflow-y-auto p-3.5 space-y-3 custom-scrollbar">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                       {[
-                        { label: 'Espèces', value: settleFin.cash, cls: 'border-amber-500/40 text-amber-400' },
-                        { label: 'Sacoche', value: settleFin.float, cls: 'border-purple-500/40 text-purple-300' },
-                        { label: 'À remettre', value: settleFin.due, cls: 'border-[#04B855] text-[#04B855] bg-[#04B855]/10' },
-                        { label: 'CB', value: settleFin.card, cls: 'border-slate-600 text-slate-300' },
+                        { label: 'Espèces', value: settleFin.cash, cls: 'bg-[#161F30] border-amber-500/35 text-amber-400' },
+                        { label: 'Sacoche', value: settleFin.float, cls: 'bg-[#161F30] border-purple-500/35 text-purple-300' },
+                        { label: 'À remettre', value: settleFin.due, cls: 'bg-[#04B855]/15 border-[#04B855]/60 text-emerald-400' },
+                        { label: 'CB', value: settleFin.card, cls: 'bg-[#161F30] border-white/10 text-slate-300' },
                       ].map(t => (
-                        <div key={t.label} className={`border-2 p-2 text-center ${t.cls}`}>
-                          <span className="text-[10px] font-black uppercase block opacity-80">{t.label}</span>
-                          <span className="text-xl font-black tabular-nums">{money(t.value)}</span>
+                        <div key={t.label} className={`rounded-xl border p-3 text-center ${t.cls}`}>
+                          <span className="text-[10px] font-black uppercase tracking-wider block opacity-75">{t.label}</span>
+                          <span className="text-xl font-black tabular-nums mt-0.5 block">{money(t.value)}</span>
                         </div>
                       ))}
                     </div>
@@ -1800,27 +1835,27 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         ) : (
 
           /* ═══ 3b. CLÔTURES DU JOUR ═══ */
-          <div className="h-full bg-slate-900 border-2 border-slate-700 flex flex-col overflow-hidden">
-            <ColumnHeader cls="bg-slate-800 text-slate-200" icon={History} label="Clôtures du jour" count={pastShifts.length}>
-              <span className="text-xs font-black text-amber-400 tabular-nums">{money(pastShifts.reduce((s, sh) => s + Number(sh.total_cash_collected || 0), 0))}</span>
+          <div className="h-full bg-[#111827] rounded-2xl border border-white/[0.08] shadow-xl flex flex-col overflow-hidden">
+            <ColumnHeader cls="bg-white/10 text-slate-200" icon={History} label="Clôtures du jour" count={pastShifts.length}>
+              <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-xs font-black text-amber-400 tabular-nums">{money(pastShifts.reduce((s, sh) => s + Number(sh.total_cash_collected || 0), 0))}</span>
             </ColumnHeader>
 
-            <div className="flex-1 overflow-y-auto p-2 space-y-1.5 custom-scrollbar">
+            <div className="flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar">
               {pastShifts.length === 0 ? (
                 <Empty icon={History} label="Aucune clôture aujourd'hui" />
               ) : pastShifts.map(shift => {
                 const driver = drivers.find(d => String(d.id) === String(shift.driver_id));
                 return (
-                  <div key={shift.id} className="bg-slate-800/70 border-2 border-slate-700 px-3 py-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0 text-sm font-black">
+                  <div key={shift.id} className="bg-[#161F30] rounded-xl border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0 text-sm font-black">
                       <span className="text-white truncate">{driver?.customer_name || driver?.email || 'Livreur'}</span>
-                      <span className="px-1.5 py-0.5 text-[10px] bg-slate-950 text-slate-400 tabular-nums">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#090D16] text-slate-400 tabular-nums">
                         {shift.ended_at ? new Date(shift.ended_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '—'}
                       </span>
                       <span className="text-xs text-slate-400">{shift.total_deliveries || 0} course(s)</span>
                       <span className="text-amber-400 tabular-nums">{money(Number(shift.total_cash_collected || 0))}</span>
                     </div>
-                    <button onClick={() => handlePrintPastShift(shift)} title="Réimprimer" className="h-9 px-3 bg-slate-700 hover:bg-slate-600 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 shrink-0">
+                    <button onClick={() => handlePrintPastShift(shift)} title="Réimprimer" className="h-9 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 shrink-0 transition-colors">
                       <Printer className="w-4 h-4" /> Ticket
                     </button>
                   </div>

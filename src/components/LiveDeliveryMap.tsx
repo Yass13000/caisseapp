@@ -431,8 +431,8 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
       <div ref={containerRef} className="w-full h-full z-0" />
 
       {/* Boutons tactiles de contrôle carte */}
-      <div className="absolute top-2 right-2 z-[500] flex items-center gap-1.5">
-        <div className="flex items-center bg-slate-900/95 border border-slate-600 shadow-lg overflow-hidden h-9">
+      <div className="absolute top-2.5 right-2.5 z-[500] flex items-center gap-1.5">
+        <div className="flex items-center bg-[#111827]/95 backdrop-blur border border-white/15 rounded-xl shadow-lg overflow-hidden h-9 p-0.5">
           {([
             { id: 'plan', label: 'Plan' },
             { id: 'dark', label: 'Sombre' },
@@ -442,10 +442,10 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
               key={t.id}
               type="button"
               onClick={() => handleSetTheme(t.id)}
-              className={`h-full px-2.5 text-[11px] font-black uppercase transition-colors ${
+              className={`h-full px-2.5 rounded-lg text-[11px] font-black uppercase transition-colors ${
                 mapTheme === t.id
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
               title={`Thème carte : ${t.label}`}
             >
@@ -456,7 +456,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
         <button
           type="button"
           onClick={fitAll}
-          className="h-9 px-2.5 bg-slate-900/95 hover:bg-slate-800 border border-slate-600 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
+          className="h-9 px-3 rounded-xl bg-[#111827]/95 backdrop-blur hover:bg-slate-800 border border-white/15 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
           title="Voir le restaurant et tous les livreurs"
         >
           <Maximize2 className="w-3.5 h-3.5 text-amber-400" /> Tous
@@ -465,7 +465,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
           <button
             type="button"
             onClick={centerSelected}
-            className="h-9 px-2.5 bg-blue-600/95 hover:bg-blue-500 border border-blue-400 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
+            className="h-9 px-3 rounded-xl bg-blue-600/95 backdrop-blur hover:bg-blue-500 border border-blue-400/60 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
             title="Centrer sur le livreur sélectionné"
           >
             <Crosshair className="w-3.5 h-3.5" /> Centrer
