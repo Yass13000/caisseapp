@@ -222,6 +222,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   // Cache d'adresses réelles des livreurs (géocodage inverse : lat,lng -> rue)
   const [driverAddresses, setDriverAddresses] = useState<Record<string, string>>({});
   const reverseGeoCacheRef = useRef<Record<string, string>>({});
+  const reverseGeoLastFetchRef = useRef<Record<string, number>>({});
 
   const activeRestoId = useMemo(() => {
     const raw = (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null)
@@ -255,6 +256,11 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             : { ...prev, [d.id]: reverseGeoCacheRef.current[coordKey] });
           continue;
         }
+
+        // Throttle 30 s par livreur (évite de solliciter IGN à chaque Broadcast 10 s)
+        const lastFetch = reverseGeoLastFetchRef.current[d.id] || 0;
+        if (Date.now() - lastFetch < 30000) continue;
+        reverseGeoLastFetchRef.current[d.id] = Date.now();
 
         try {
           const res = await fetch(`https://data.geopf.fr/geocodage/reverse?lon=${d.longitude}&lat=${d.latitude}`);
@@ -314,6 +320,12 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       // Le statut "en ligne" vient UNIQUEMENT du profil, jamais d'un signal GPS.
       if (map.has(dId)) {
         const existing = map.get(dId)!;
+        // Protection anti-retour arrière : ne jamais écraser un Broadcast récent par un snapshot DB plus ancien
+        const existingTs = existing.location_updated_at ? new Date(existing.location_updated_at).getTime() : 0;
+        const incomingTs = loc.updated_at ? new Date(loc.updated_at).getTime() : 0;
+        if (existingTs > 0 && incomingTs > 0 && incomingTs < existingTs) {
+          return;
+        }
         map.set(dId, {
           ...existing,
           customer_name: existing.customer_name || loc.driver_name || 'Livreur',
@@ -565,6 +577,21 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       })
       .subscribe();
 
+    // Diffusion GPS temps réel (Supabase Broadcast : 0 écriture Postgres, fluide toutes les 10 s)
+    const liveGpsChannel = supabase
+      .channel(`driver_live_gps_${activeRestoId}`, {
+        config: { broadcast: { self: false } }
+      })
+      .on('broadcast', { event: 'location' }, ({ payload }) => {
+        const loc = payload as any;
+        if (!loc || !loc.driver_id) return;
+        const lat = Number(loc.latitude);
+        const lng = Number(loc.longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+        setDrivers(prev => mergeDriversAndLocations(prev, [loc]));
+      })
+      .subscribe();
+
     // Commandes : abonnement partagé de l'appareil (diffusion ou direct)
     const stopLive = subscribeOrders(activeRestoId, (payload) => {
       if (payload.eventType === 'RESYNC') { loadInitialData(); return; }
@@ -599,6 +626,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     return () => {
       stopLive();
       supabase.removeChannel(channel);
+      supabase.removeChannel(liveGpsChannel);
     };
   }, [activeRestoId, loadInitialData, mergeDriversAndLocations]);
 
