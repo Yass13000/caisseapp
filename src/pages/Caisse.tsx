@@ -3052,7 +3052,10 @@ const Caisse = () => {
               </div>
             )}
 
-            <div className="p-2.5 sm:p-3 grid grid-cols-5 gap-2 sm:gap-2.5">
+            <div
+              className="p-2.5 sm:p-3 grid grid-cols-5 gap-2 sm:gap-2.5"
+              style={{ backgroundColor: themeColors.secondary }}
+            >
               {categories.map(cat => {
                 const isSelected = selectedCategory === cat.name;
                 const isClosed = !isCategoryOpen(cat, new Date(scheduleTick));
@@ -3062,10 +3065,10 @@ const Caisse = () => {
                     key={cat.name} 
                     onClick={() => setSelectedCategory(cat.name)} 
                     title={isClosed ? `Hors plage horaire (${scheduleLabel})` : undefined}
-                    className={`h-[46px] sm:h-[48px] px-2 rounded-xl font-black text-[12px] xl:text-[13.5px] uppercase tracking-wide transition-all border-2 flex flex-col items-center justify-center text-center truncate cursor-pointer shadow-sm active:scale-95 ${isClosed && !isSelected ? 'opacity-45 border-dashed' : ''}`}
+                    className={`h-[46px] sm:h-[48px] px-2 rounded-xl font-black text-[12px] xl:text-[13.5px] uppercase tracking-wide transition-all border-2 flex flex-col items-center justify-center text-center truncate cursor-pointer active:scale-95 ${isSelected ? 'shadow-md' : 'shadow-sm'} ${isClosed && !isSelected ? 'opacity-50 border-dashed' : ''}`}
                     style={{ 
-                      backgroundColor: isSelected ? themeColors.secondary : '#ffffff', 
-                      borderColor: isSelected ? themeColors.secondary : '#e5e7eb', 
+                      backgroundColor: isSelected ? themeColors.primary : '#ffffff', 
+                      borderColor: isSelected ? '#ffffff' : 'rgba(255,255,255,0.2)', 
                       color: isSelected ? '#ffffff' : themeColors.secondary 
                     }}
                   >
