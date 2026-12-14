@@ -9,7 +9,7 @@ import { getLoyaltyScope } from '@/lib/loyaltyPoints';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { NumPadInput } from '@/components/NumPadInput';
 
-const CLIENT_PROFILE_COLUMNS = 'id, restaurant_id, customer_name, first_name, last_name, phone, email, address, address_complement, blocked, created_at';
+const CLIENT_PROFILE_COLUMNS = 'id, restaurant_id, customer_name, phone, email, address, address_complement, blocked, created_at';
 const CONFIG_CACHE_TTL_MS = 10 * 60 * 1000;
 const CLIENTS_CACHE_TTL_MS = 2 * 60 * 1000;
 
