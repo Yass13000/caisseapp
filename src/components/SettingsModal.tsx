@@ -12,6 +12,7 @@ import TicketPrinterCard, { hasAutoPrinter, PrinterCardsBoundary } from '@/compo
 import StaffSettings from '@/components/StaffSettings';
 import OrderArrivalSettings from '@/components/OrderArrivalSettings';
 import KioskManager from '@/components/KioskManager';
+import ApkUpdateRow from '@/components/ApkUpdateRow';
 import { pairedKiosks } from '@/lib/kioskRemote';
 import { can, isPinKnownLocally, readStaffCache } from '@/lib/staff';
 import { getActiveRestaurantId } from '@/lib/supabaseClient';
@@ -70,6 +71,14 @@ const labelOf = (list: { value: string; label: string }[], v: string) => list.fi
 
 type ChoiceSheet = { title: string; options: { value: string; label: string; detail?: string }[]; value: string; onPick: (v: string) => void; footer?: React.ReactNode };
 type TextSheet = { title: string; value: string; multiline?: boolean; onSave: (v: string) => void };
+
+// Vente en cours (panier non vide, paiement compris) : pas de mise à jour de l'appli
+const saleInProgress = (): string | null => {
+  try {
+    const items = JSON.parse(localStorage.getItem('cart') || '{}')?.items;
+    return Array.isArray(items) && items.length > 0 ? 'Terminez la vente en cours' : null;
+  } catch { return null; }
+};
 
 const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantLogo, logoBackground, defaultOrderType: effectiveOrderType }: SettingsModalProps) => {
   const [section, setSection] = useState<string | null>(null);
@@ -421,6 +430,9 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                   <StudioRow label="Nouvelle version" value="À installer" tone="warn" onClick={() => setInstallSheet(true)} />
                 </StudioCard>
               )}
+
+              {/* Caisse Android : mise à jour de l'appli, jamais pendant une vente */}
+              <ApkUpdateRow appName="La caisse" zIndex={SHEET_Z} blocker={saleInProgress} />
 
               <div className="grid grid-cols-2 gap-3">
                 {sections.map(sec => (

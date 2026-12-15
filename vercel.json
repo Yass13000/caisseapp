@@ -12,6 +12,8 @@
     }
   ],
   "rewrites": [
+    { "source": "/apk", "destination": "/api/apk" },
+    { "source": "/apk/", "destination": "/api/apk" },
     {
       "source": "/((?!manifest\\.json|sw\\.js|iconmob\\.png|favicon\\.ico|robots\\.txt|images|fonts|SVG|splash|assets|js|css|.*\\.).*)",
       "destination": "/index.html"

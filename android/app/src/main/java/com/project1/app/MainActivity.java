@@ -15,6 +15,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CaissePrinterPlugin.class);
         // Écran client (second écran des caisses à double écran), comme sous Windows
         registerPlugin(CustomerDisplayPlugin.class);
+        // Mise à jour de l'appli depuis les réglages
+        registerPlugin(ApkUpdaterPlugin.class);
 
         super.onCreate(savedInstanceState);
 

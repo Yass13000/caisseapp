@@ -28,7 +28,7 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,png,svg,otf,woff2,webp}'],
         // Lien d'installation de la caisse Windows : toujours demandé au serveur (redirection vers
         // l'installateur), jamais remplacé par la caisse en cache
-        navigateFallbackDenylist: [/^\/installer/],
+        navigateFallbackDenylist: [/^\/installer/, /^\/apk\/?$/, /^\/api\//],
         
         // STRATÉGIE DE CACHE POUR SUPABASE (Plus de freeze d'images)
         runtimeCaching: [
