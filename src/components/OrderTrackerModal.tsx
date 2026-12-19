@@ -26,7 +26,7 @@ import {
 import { toast } from 'sonner';
 import { claimTickets } from '@/lib/borneKitchenPrint';
 import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildClientReceiptPayload, buildKitchenReceiptPayload, kitchenCustomerName, stripComplementFromAddress, flattenTicketComment } from '@/lib/orderFormatter';
-import { addLoyaltyPointsThreadSafe, getActiveRestoId } from '@/lib/loyaltyPoints';
+import { getActiveRestoId } from '@/lib/loyaltyPoints';
 import { mapOrderItemsForTill, extractOrderItems, orderItemName } from '@/lib/loadedOrderPricing';
 import { PaymentModal } from '@/pages/Caisse';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
@@ -232,6 +232,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     clearCharge(key);
     return true;
   };
+
   /**
    * Stand : commande borne de l'autre restaurant. La base la fait passer dans le restaurant de cette caisse
    * (restaurant, session, paiement en une seule opération). false = encaissée ou annulée ailleurs entre-temps.
@@ -603,14 +604,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       if (!updated || updated.length === 0) {
         toast.info('Livraison déjà réglée');
       } else {
-        const pointsToEarn = Number(order.points_earned) || 0;
-        if (order.user_id && order.user_id !== "00000000-0000-0000-0000-000000000000" && pointsToEarn > 0) {
-          try {
-            await addLoyaltyPointsThreadSafe(order.user_id, pointsToEarn, order.id, `Points gagnés commande #${order.order_number || order.id}`, activeRestoId);
-          } catch (loyaltyErr) {
-            console.warn("Erreur attribution points fidélité :", loyaltyErr);
-          }
-        }
+        // Points fidélité : crédités par la base au passage en « payée » (calcul et doublons gérés par elle)
         toast.success(`Livraison #${order.order_number || String(order.id).slice(0, 4)} réglée en ${method === 'CB' ? 'CB' : 'espèces'}`);
       }
       setOrders((prev) => prev.filter((o) => o.id !== order.id));
@@ -660,20 +654,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       if (!(await savePayment(order, updatePayload))) return;
 
-      const pointsToEarn = Number(order.points_earned) || 0;
-      if (order.user_id && order.user_id !== "00000000-0000-0000-0000-000000000000" && pointsToEarn > 0) {
-        try {
-          await addLoyaltyPointsThreadSafe(
-            order.user_id,
-            pointsToEarn,
-            order.id,
-            `Points gagnés commande #${order.order_number || order.id}`,
-            activeRestoId
-          );
-        } catch (loyaltyErr) {
-          console.warn("Erreur attribution points fidélité :", loyaltyErr);
-        }
-      }
+      // Points fidélité : crédités par la base au passage en « payée » (calcul et doublons gérés par elle)
 
       toast.success(`Commande #${order.order_number || order.id.toString().slice(0, 4)} encaissée par carte`);
       
@@ -753,20 +734,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         return;
       }
 
-      const pointsToEarn = Number(paymentOrder.points_earned) || 0;
-      if (paymentOrder.user_id && paymentOrder.user_id !== "00000000-0000-0000-0000-000000000000" && pointsToEarn > 0) {
-        try {
-          await addLoyaltyPointsThreadSafe(
-            paymentOrder.user_id,
-            pointsToEarn,
-            paymentOrder.id,
-            `Points gagnés commande #${paymentOrder.order_number || paymentOrder.id}`,
-            activeRestoId
-          );
-        } catch (loyaltyErr) {
-          console.warn("Erreur attribution points fidélité :", loyaltyErr);
-        }
-      }
+      // Points fidélité : crédités par la base au passage en « payée » (calcul et doublons gérés par elle)
 
       toast.success(`Commande #${paymentOrder.order_number || paymentOrder.id.toString().slice(0, 4)} encaissée`);
 
@@ -1068,8 +1036,9 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                   </span>
                                 )}
                             </div>
-                            {view === 'livraisons' && (() => {
+                            {(view === 'livraisons' || (isApp && plannedDeliveryPay(order))) && (() => {
                               const planned = plannedDeliveryPay(order);
+                              const isDeliveryRow = view === 'livraisons';
                               const total = Number(order.total_price) || 0;
                               const given = Number(order.cash_amount) || 0;
                               const deliveredLabel = order.delivery_status === 'delivered' ? 'Livrée'
@@ -1078,15 +1047,19 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                 : order.delivery_status === 'failed' ? 'Échec' : null;
                               return (
                                 <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                                  <span className={`px-2 py-1 rounded-md text-xs font-black uppercase tracking-wide ${planned === 'CB' ? 'bg-emerald-100 text-emerald-700' : planned === 'Espèces' ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-600'}`}>
-                                    {planned ? `${planned} à la livraison` : 'Paiement non précisé'}
+                                  {/* Non payée : moyen annoncé par le client dans l'appli, bien visible */}
+                                  <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm font-black ${planned === 'CB' ? 'bg-emerald-100 text-emerald-800' : planned === 'Espèces' ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-600'}`}>
+                                    {planned === 'CB' ? <CreditCard size={16} /> : planned === 'Espèces' ? <Banknote size={16} /> : null}
+                                    {planned
+                                      ? `Paiera ${planned === 'CB' ? 'par carte' : 'en espèces'}${isDeliveryRow ? ' à la livraison' : ''}`
+                                      : 'Paiement non précisé'}
                                   </span>
                                   {planned === 'Espèces' && given > total + 0.001 && (
                                     <span className="px-2 py-1 rounded-md text-xs font-black bg-amber-50 text-amber-800 border border-amber-200">
                                       Paie avec {given.toFixed(2)} € · rendre {(given - total).toFixed(2)} €
                                     </span>
                                   )}
-                                  {deliveredLabel && (
+                                  {isDeliveryRow && deliveredLabel && (
                                     <span className="px-2 py-1 rounded-md text-xs font-black bg-blue-50 text-blue-700 border border-blue-100">{deliveredLabel}</span>
                                   )}
                                 </div>
@@ -1127,14 +1100,21 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                               };
                               return planned === 'Espèces' ? [mk('Espèces'), mk('CB')] : [mk('CB'), mk('Espèces')];
                             })() : (
-                              <>
-                                <button onClick={(e) => handleOpenCashPaymentModal(e, order)} className="h-10 px-3 bg-amber-500 text-white rounded-lg font-black uppercase text-xs hover:bg-amber-600 active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0" title="Payer en espèces (avec rendu)">
-                                  <Banknote size={16} /> Espèces
-                                </button>
-                                <button onClick={(e) => handleQuickPay(e, order)} className="h-10 px-3 bg-[#04B855] text-white rounded-lg font-black uppercase text-xs hover:bg-[#039d48] active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0" title="Payer directement par CB">
-                                  <CreditCard size={16} /> CB
-                                </button>
-                              </>
+                              (() => {
+                                // Commande appli : le moyen annoncé par le client passe en premier, l'autre reste possible
+                                const planned = isApp ? plannedDeliveryPay(order) : null;
+                                const cash = (
+                                  <button key="cash" onClick={(e) => handleOpenCashPaymentModal(e, order)} className={`h-10 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'CB' ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-amber-500 text-white hover:bg-amber-600'}`} title="Payer en espèces (avec rendu)">
+                                    <Banknote size={16} /> Espèces
+                                  </button>
+                                );
+                                const card = (
+                                  <button key="card" onClick={(e) => handleQuickPay(e, order)} className={`h-10 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'Espèces' ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-[#04B855] text-white hover:bg-[#039d48]'}`} title="Payer directement par CB">
+                                    <CreditCard size={16} /> CB
+                                  </button>
+                                );
+                                return planned === 'CB' ? [card, cash] : [cash, card];
+                              })()
                             )}
                           </div>
                           </td>

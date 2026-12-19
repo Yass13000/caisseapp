@@ -37,8 +37,8 @@ export const HELP_SECTIONS: HelpSection[] = [
         title: 'Ouvrir la caisse',
         steps: [
           { img: 'verrou', zone: [528, 318, 224, 300], text: 'Tapez votre code à 4 chiffres. Le responsable vous donne ce code.' },
-          { img: 'ouvrir-journee', zone: [548, 426, 160, 54], text: 'Le matin, comptez l\'argent du tiroir. Tapez le montant ici.' },
-          { img: 'ouvrir-journee', zone: [416, 573, 448, 48], text: 'Appuyez sur « Ouvrir la caisse ». C\'est prêt.' },
+          { img: 'ouvrir-journee', zone: [566, 350, 148, 64], text: 'Le matin, comptez l\'argent du tiroir. Tapez le montant ici.' },
+          { img: 'ouvrir-journee', zone: [428, 524, 424, 56], text: 'Appuyez sur « Ouvrir la caisse ». C\'est prêt.' },
         ],
       },
       {
@@ -297,19 +297,20 @@ export const HELP_SECTIONS: HelpSection[] = [
         title: 'Voir les ventes du jour',
         steps: [
           { img: 'accueil', zone: [1221, 299, 44, 42], text: 'Touchez ce bouton.' },
-          { img: 'journee', zone: [235, 139, 810, 121], text: 'Ici : le total, les espèces, les cartes et les titres resto.' },
-          { img: 'journee', zone: [908, 412, 116, 32], text: '« Imprimer X » donne un ticket des ventes. La caisse reste ouverte.' },
+          { img: 'journee', zone: [178, 146, 924, 136], text: 'Ici : le total des ventes du jour.' },
+          { img: 'journee', zone: [178, 349, 450, 215], text: 'Ici : les espèces, la carte et les titres resto.' },
+          { img: 'journee', zone: [934, 186, 144, 56], text: '« Ticket X » donne un ticket des ventes. La caisse reste ouverte.' },
         ],
       },
       {
         id: 'ticket-z',
         title: 'Fermer la caisse le soir',
         steps: [
-          { img: 'cloture', zone: [256, 498, 248, 86], text: 'Ici : l\'argent qu\'il devrait y avoir dans le tiroir.' },
-          { img: 'cloture', zone: [516, 500, 248, 84], text: 'Comptez les billets et les pièces. Tapez le total ici.' },
-          { img: 'cloture', zone: [776, 498, 248, 86], text: 'En rouge : il manque de l\'argent. Recomptez avant de fermer.' },
-          { img: 'cloture', zone: [256, 600, 768, 58], text: 'Des livraisons pas réglées ? Validez-les d\'abord dans « Suivi ».' },
-          { img: 'cloture', zone: [256, 674, 768, 40], text: 'À la toute fin seulement : « Clôturer la journée ». Le ticket Z sort.' },
+          { img: 'cloture', zone: [652, 349, 450, 70], text: 'Ici : l\'argent qu\'il devrait y avoir dans le tiroir.' },
+          { img: 'cloture', zone: [937, 432, 128, 48], text: 'Comptez les billets et les pièces. Tapez le total ici.' },
+          { img: 'cloture', zone: [652, 492, 450, 72], text: 'En rouge : il manque de l\'argent. Recomptez avant de fermer.' },
+          { img: 'cloture', zone: [652, 580, 450, 80], text: 'Des livraisons pas réglées ? Validez-les d\'abord dans « Suivi ».' },
+          { img: 'cloture', zone: [652, 676, 450, 56], text: 'À la toute fin seulement : « Clôturer · Ticket Z », puis « Confirmer ». Le ticket Z sort.' },
         ],
       },
     ],

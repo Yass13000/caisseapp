@@ -48,6 +48,38 @@
         "cd /Users/mopiuy/Projets/Caisse && npx vite --port 8091 --strictPort"
       ],
       "port": 8091
+    },
+    {
+      "name": "pwa-detroit",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "VITE_RESTAURANT_ID=67cae930-cee8-4ec4-93ef-52463e75f720",
+        "npx",
+        "--prefix",
+        "/Users/mopiuy/Projets/PWA-APP-main",
+        "vite",
+        "/Users/mopiuy/Projets/PWA-APP-main",
+        "--port",
+        "8086",
+        "--strictPort"
+      ],
+      "port": 8086
+    },
+    {
+      "name": "pwa-regal-martigues",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "VITE_RESTAURANT_ID=14ca29fb-17fc-4af2-a3d5-5007a3040304",
+        "npx",
+        "--prefix",
+        "/Users/mopiuy/Projets/PWA-APP-main",
+        "vite",
+        "/Users/mopiuy/Projets/PWA-APP-main",
+        "--port",
+        "8087",
+        "--strictPort"
+      ],
+      "port": 8087
     }
   ]
 }

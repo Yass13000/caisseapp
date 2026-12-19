@@ -437,7 +437,9 @@ function buildZReportHtml(reportData, widthMm = '72') {
 
   const openingFloat = Number(reportData.openingFloat || 0);
   const expectedCashTotal = openingFloat + cashSales;
-  const actualCashCounted = Number(reportData.closingFloatActual || expectedCashTotal);
+  // 0 € compté est un vrai comptage : seul un comptage absent (ticket X) prend le théorique
+  const counted = reportData.closingFloatActual ?? reportData.countedCash;
+  const actualCashCounted = counted === null || counted === undefined || counted === '' ? expectedCashTotal : Number(counted);
   const discrepancy = actualCashCounted - expectedCashTotal;
 
   const totalOrders = Number(reportData.totalOrders || 0);

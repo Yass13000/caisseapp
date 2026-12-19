@@ -3,15 +3,15 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
-import { 
-  X, Calculator, Printer, Lock, CheckCircle2, AlertTriangle, 
-  Banknote, CreditCard, Receipt, Plus, RotateCcw, ArrowRight, Ticket
+import {
+  X, Printer, Lock, Banknote, CreditCard, RotateCcw, Ticket, Wallet, User, Monitor, PenLine, Truck
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { staffSessionFields, logAction } from '@/lib/staff';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { StudioCard, StudioRow, StudioSectionTitle, StudioButton, StudioChip, StudioStatus, StudioNote } from '@/components/ui/studio';
 
 // Supabase rend 1000 lignes au plus par lecture : on lit page par page pour ne jamais tronquer un Z
 const fetchAllRows = async (build: () => any): Promise<{ data: any[] | null; error: any }> => {
@@ -439,303 +439,268 @@ const CashSessionModal = ({
   const countedCashNum = round2(parseFloat(countedCashStr) || 0);
   const discrepancy = round2(countedCashNum - expectedCashTotal);
 
+  // Affichage seulement : montants à la française (« 12,50 € »)
+  const eur = (n: number) => `${(Number(n) || 0).toFixed(2).replace('.', ',')} €`;
+  const hhmm = (d: string) => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const iconProps = { size: 20, strokeWidth: 1.75, style: { color: 'var(--st-text-2)' } };
+  const unpaid = sessionReport?.unpaidDeliveries || [];
+  const unpaidTotal = unpaid.reduce((t: number, o: any) => t + (Number(o.total_price) || 0), 0);
+  const staffRest = sessionReport?.staffBreakdown?.length
+    ? Math.round((sessionReport.totalSales - sessionReport.staffBreakdown.reduce((t: number, st: any) => t + st.total, 0)) * 100) / 100
+    : 0;
+
+  const IconLabel = ({ icon: Icon, children }: any) => (
+    <span className="flex items-center gap-3 min-w-0">
+      <Icon {...iconProps} className="flex-shrink-0" />
+      <span className="truncate">{children}</span>
+    </span>
+  );
+
   return createPortal(
-    <div className="fixed inset-0 z-[999999] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 font-sans select-none">
-      <motion.div 
-        initial={{ opacity: 0, scale: 0.96 }}
+    <div
+      className="studio fixed inset-0 z-[999999] flex items-center justify-center p-6 select-none"
+      style={{ background: 'rgba(0,0,0,0.72)' }}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.98 }}
         animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.96 }}
-        className="bg-[#F8FAFC] w-[860px] max-w-[96vw] max-h-[90vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-white/20"
+        exit={{ opacity: 0, scale: 0.98 }}
+        transition={{ duration: 0.15, ease: 'easeOut' }}
+        className={`w-full ${currentSessionId ? 'max-w-[980px]' : 'max-w-[480px]'} max-h-[90vh] rounded-[28px] flex flex-col overflow-hidden`}
+        // Dans la fenêtre, cartes et champs prennent un cran plus clair que le fond
+        style={{ background: '#161619', ['--st-card' as any]: '#202024', ['--st-raised' as any]: '#2A2A2F' }}
       >
-        {/* Header */}
-        <div className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-sm" style={{ backgroundColor: themeColors.secondary }}>
-              <Calculator size={20} />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold text-slate-900 leading-tight">Session de Caisse</h2>
-              <p className="text-xs text-slate-500">
-                {currentSessionId ? `Session N° ${currentSessionId.slice(0, 8)}...` : "Ouverture du service"}
+        {/* En-tête */}
+        <div className="flex items-center justify-between gap-4 px-7 pt-6 pb-4 flex-shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-[26px] font-bold tracking-[-0.02em] leading-tight">
+              {currentSessionId ? 'Journée de caisse' : 'Ouverture'}
+            </h2>
+            {currentSessionId && sessionReport && (
+              <p className="mt-1 text-[16px] truncate" style={{ color: 'var(--st-text-2)' }}>
+                Depuis {hhmm(sessionReport.openedAt)}{sessionReport.openedByName ? ` · ${sessionReport.openedByName}` : ''}
               </p>
-            </div>
+            )}
           </div>
-
-          <div className="flex items-center gap-3">
-            <span className={`px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 ${currentSessionId ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
-              <span className={`w-2 h-2 rounded-full ${currentSessionId ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-              {currentSessionId ? 'En service' : 'Non ouverte'}
-            </span>
-
-            <HelpButton section="journee" className="w-9 h-9 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 flex items-center justify-center text-[18px] font-bold transition-colors cursor-pointer" />
-            <button 
+          <div className="flex items-center gap-3 flex-shrink-0">
+            <StudioStatus tone={currentSessionId ? 'ok' : 'idle'}>{currentSessionId ? 'En service' : 'Fermée'}</StudioStatus>
+            <HelpButton
+              section="journee"
+              className="w-11 h-11 rounded-full flex items-center justify-center text-[18px] font-semibold active:scale-95 transition-transform duration-150 cursor-pointer"
+              style={{ background: 'var(--st-raised)', color: 'var(--st-text-2)' }}
+            />
+            <button
               type="button"
-              onClick={() => onClose(false)} 
-              className="p-2 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition-colors"
+              onClick={() => onClose(false)}
+              aria-label="Fermer"
+              className="w-11 h-11 rounded-full flex items-center justify-center active:scale-95 transition-transform duration-150 cursor-pointer"
+              style={{ background: 'var(--st-raised)' }}
             >
-              <X size={20} />
+              <X size={18} strokeWidth={2} style={{ color: 'var(--st-text-2)' }} />
             </button>
           </div>
         </div>
 
-        {/* Corps modal */}
-        <div className="flex-1 overflow-y-auto p-6">
-          
+        <div className="flex-1 overflow-y-auto px-7 pb-6">
+
           {/* CAS 1 : OUVERTURE DE CAISSE */}
           {!currentSessionId ? (
-            <div className="flex flex-col items-center justify-center py-6 max-w-md mx-auto">
-              <div className="w-16 h-16 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center mb-4 border border-emerald-100">
-                <Banknote size={32} />
-              </div>
-              <h3 className="text-xl font-bold text-slate-900 mb-1">Fond de Caisse Initial</h3>
-              <p className="text-xs text-slate-500 text-center mb-6">Saisissez les espèces présentes dans le tiroir au démarrage.</p>
-
-              <div className="w-full bg-white border border-slate-200 rounded-2xl p-5 shadow-sm mb-6 flex flex-col items-center">
-                <div className="flex items-center justify-center gap-2 w-full">
+            <div className="flex flex-col gap-5">
+              <div className="rounded-[22px] px-5 py-6 flex flex-col items-center gap-5" style={{ background: 'var(--st-card)' }}>
+                <span className="text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>Fond de caisse</span>
+                <div className="flex items-baseline justify-center gap-2">
                   <input
                     type="number"
                     min="0"
                     step="5"
                     value={openingFloatStr}
                     onChange={(e) => setOpeningFloatStr(e.target.value)}
-                    className="w-40 text-center text-3xl font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl py-2 focus:outline-none focus:border-emerald-500 focus:bg-white transition-all"
+                    className="text-right text-[48px] font-bold tracking-[-0.025em] bg-transparent outline-none tabular-nums"
+                    // Champ à la largeur du montant : le « € » reste collé au chiffre
+                    style={{ color: 'var(--st-text)', width: `${Math.max(openingFloatStr.length, 1) + 0.4}ch` }}
                   />
-                  <span className="text-2xl font-bold text-slate-400">€</span>
+                  <span className="text-[28px] font-bold" style={{ color: 'var(--st-text-3)' }}>€</span>
                 </div>
-
-                <div className="grid grid-cols-4 gap-2 w-full mt-4">
+                <div className="flex flex-wrap justify-center gap-2">
                   {[50, 80, 100, 150].map(val => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setOpeningFloatStr(String(val))}
-                      className="py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-lg transition-all active:scale-95"
-                    >
-                      {val} €
-                    </button>
+                    <StudioChip key={val} label={`${val} €`} selected={openingFloatStr === String(val)} onClick={() => setOpeningFloatStr(String(val))} />
                   ))}
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleOpenSession}
-                disabled={isProcessing}
-                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm tracking-wide transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-              >
-                <CheckCircle2 size={18} />
-                <span>{isProcessing ? "Ouverture..." : "Ouvrir la caisse"}</span>
-              </button>
+              <StudioButton variant="primary" onClick={handleOpenSession} disabled={isProcessing} className="w-full">
+                {isProcessing ? 'Ouverture…' : 'Ouvrir la caisse'}
+              </StudioButton>
             </div>
           ) : isLoading ? (
-            <div className="h-64 flex flex-col items-center justify-center space-y-3">
-              <div className="w-8 h-8 border-2 border-slate-300 border-t-emerald-600 rounded-full animate-spin" />
-              <p className="text-slate-400 text-xs font-medium">Analyse des encaissements en cours...</p>
+            <div className="h-64 flex flex-col items-center justify-center gap-4">
+              <div className="w-7 h-7 rounded-full animate-spin" style={{ border: '2px solid var(--st-raised)', borderTopColor: 'var(--st-accent)' }} />
+              <span className="text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>Chargement</span>
             </div>
           ) : sessionReport ? (
-            
+
             /* CAS 2 : CONSULTATION & CLÔTURE */
-            <div className="space-y-5">
-              
-              {/* Synthèse financière */}
-              <div className={`grid gap-3 ${sessionReport.totalTicketResto > 0 ? 'grid-cols-5' : 'grid-cols-4'}`}>
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                  <span className="text-slate-400 font-medium text-[11px] block mb-1">Chiffre d'Affaires</span>
-                  <div className="text-2xl font-bold text-slate-900">{sessionReport.totalSales.toFixed(2)} €</div>
-                  <div className="text-[10px] text-slate-500 mt-1">{sessionReport.totalOrders} commande(s) validée(s)</div>
-                </div>
+            <div className="flex flex-col gap-5">
 
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                  <span className="text-slate-400 font-medium text-[11px] flex items-center gap-1 mb-1">
-                    <Banknote size={13} className="text-emerald-500" /> Espèces
-                  </span>
-                  <div className="text-2xl font-bold text-emerald-600">{sessionReport.totalCash.toFixed(2)} €</div>
-                  <div className="text-[10px] text-slate-500 mt-1">Caisse & commandes cash</div>
-                </div>
-
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                  <span className="text-slate-400 font-medium text-[11px] flex items-center gap-1 mb-1">
-                    <CreditCard size={13} className="text-blue-500" /> Cartes (CB)
-                  </span>
-                  <div className="text-2xl font-bold text-blue-600">{sessionReport.totalCard.toFixed(2)} €</div>
-                  <div className="text-[10px] text-slate-500 mt-1">TPE & Bornes</div>
-                </div>
-
-                {sessionReport.totalTicketResto > 0 && (
-                  <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                    <span className="text-slate-400 font-medium text-[11px] flex items-center gap-1 mb-1">
-                      <Ticket size={13} className="text-orange-500" /> Titres resto
-                    </span>
-                    <div className="text-2xl font-bold text-orange-600">{sessionReport.totalTicketResto.toFixed(2)} €</div>
-                    <div className="text-[10px] text-slate-500 mt-1">Swile, Edenred, Up…</div>
-                  </div>
-                )}
-
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                  <span className="text-slate-400 font-medium text-[11px] block mb-1">Fond initial</span>
-                  <div className="text-2xl font-bold text-slate-700">{sessionReport.openingFloat.toFixed(2)} €</div>
-                  <div className="text-[10px] text-slate-500 mt-1">
-                    {new Date(sessionReport.openedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
-                    {sessionReport.openedByName ? ` · ${sessionReport.openedByName}` : ''}
+              {/* Chiffre du jour + ticket X */}
+              <div className="rounded-[22px] px-6 py-4 flex items-center justify-between gap-6" style={{ background: 'var(--st-card)' }}>
+                <div className="min-w-0">
+                  <span className="text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>Chiffre d'affaires</span>
+                  <div className="text-[44px] font-extrabold tracking-[-0.025em] leading-none mt-1.5 tabular-nums">{eur(sessionReport.totalSales)}</div>
+                  <div className="text-[16px] mt-2" style={{ color: 'var(--st-text-2)' }}>
+                    {sessionReport.totalOrders} commande{sessionReport.totalOrders > 1 ? 's' : ''}
                   </div>
                 </div>
-              </div>
-
-              {/* Ventes par profil utilisateur (seulement si des profils ont encaissé) */}
-              {sessionReport.staffBreakdown?.length > 0 && (
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                  <span className="text-slate-400 font-medium text-[11px] block mb-2">Ventes par utilisateur</span>
-                  <div className="flex flex-wrap gap-2">
-                    {sessionReport.staffBreakdown.map((st: any) => (
-                      <div key={st.name} className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-100">
-                        <div className="text-xs font-semibold text-slate-700">{st.name}</div>
-                        <div className="text-sm font-bold text-slate-900">{Number(st.total).toFixed(2)} € <span className="text-[10px] font-medium text-slate-500">({st.count})</span></div>
-                      </div>
-                    ))}
-                    {(() => {
-                      const rest = Math.round((sessionReport.totalSales - sessionReport.staffBreakdown.reduce((t: number, st: any) => t + st.total, 0)) * 100) / 100;
-                      return rest > 0.004 ? (
-                        <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-100">
-                          <div className="text-xs font-semibold text-slate-500">Sans profil (Standard, borne, appli…)</div>
-                          <div className="text-sm font-bold text-slate-700">{rest.toFixed(2)} €</div>
-                        </div>
-                      ) : null;
-                    })()}
-                  </div>
-                </div>
-              )}
-
-              {(sessionReport.refundCount > 0 || sessionReport.correctionCount > 0) && (
-                <div className="bg-white px-4 py-3 rounded-xl border border-slate-200 shadow-xs flex flex-wrap gap-x-8 gap-y-1 text-sm">
-                  {sessionReport.refundCount > 0 && (
-                    <span className="text-slate-600">Annulations <span className="font-bold text-slate-900 tabular-nums">{sessionReport.refundCount} · {Number(sessionReport.refundTotal).toFixed(2)} €</span></span>
-                  )}
-                  {sessionReport.correctionCount > 0 && (
-                    <span className="text-slate-600">Corrections <span className="font-bold text-slate-900 tabular-nums">{sessionReport.correctionCount}</span></span>
-                  )}
-                </div>
-              )}
-
-              {/* Action Ticket X (Provisoire) */}
-              <div className="bg-white px-5 py-3.5 rounded-xl border border-slate-200 flex items-center justify-between shadow-xs">
-                <div>
-                  <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
-                    <Receipt size={15} className="text-slate-600" /> Imprimer le Ticket X (Provisoire)
-                  </h4>
-                  <p className="text-[11px] text-slate-400">Édite l'état actuel des ventes sans fermer la caisse.</p>
-                </div>
-                <button
-                  type="button"
+                <StudioButton
                   onClick={async () => { if (await requirePermission('caisse')) printReportTicket({ ...sessionReport, type: 'X' }); }}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+                  className="flex items-center gap-2.5 flex-shrink-0"
                 >
-                  <Printer size={13} />
-                  <span>Imprimer X</span>
-                </button>
+                  <Printer size={20} strokeWidth={1.75} />
+                  Ticket X
+                </StudioButton>
               </div>
 
-              {/* Bloc Clôture & Rapprochement Espèces */}
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-                <div className="flex justify-between items-center pb-3 border-b border-slate-100">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+
+                {/* Colonne gauche : encaissements, vendeurs, corrections */}
+                <div className="flex flex-col gap-6">
                   <div>
-                    <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                      <Lock size={16} className="text-amber-500" /> Clôture de Caisse & Ticket Z
-                    </h4>
-                    <p className="text-xs text-slate-500">Comptez les espèces du tiroir pour vérifier l'écart.</p>
+                    <StudioSectionTitle>Encaissements</StudioSectionTitle>
+                    <StudioCard>
+                      <StudioRow label={<IconLabel icon={Banknote}>Espèces</IconLabel>} value={eur(sessionReport.totalCash)} />
+                      <StudioRow label={<IconLabel icon={CreditCard}>Carte</IconLabel>} value={eur(sessionReport.totalCard)} />
+                      {sessionReport.totalTicketResto > 0 && (
+                        <StudioRow label={<IconLabel icon={Ticket}>Titres resto</IconLabel>} value={eur(sessionReport.totalTicketResto)} />
+                      )}
+                      <StudioRow label={<IconLabel icon={Wallet}>Fond de caisse</IconLabel>} value={eur(sessionReport.openingFloat)} />
+                    </StudioCard>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setCountedCashStr(expectedCashTotal.toFixed(2))}
-                    className="text-[11px] font-semibold text-emerald-600 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <RotateCcw size={11} /> Compte exact
-                  </button>
+
+                  {/* Ventes par profil utilisateur (seulement si des profils ont encaissé) */}
+                  {sessionReport.staffBreakdown?.length > 0 && (
+                    <div>
+                      <StudioSectionTitle>Vendeurs</StudioSectionTitle>
+                      <StudioCard>
+                        {sessionReport.staffBreakdown.map((st: any) => (
+                          <StudioRow
+                            key={st.name}
+                            label={<IconLabel icon={User}>{st.name}</IconLabel>}
+                            trailing={<span className="text-[13px] font-medium tabular-nums" style={{ color: 'var(--st-text-3)' }}>{st.count}</span>}
+                            value={eur(st.total)}
+                          />
+                        ))}
+                        {staffRest > 0.004 && (
+                          <StudioRow label={<IconLabel icon={Monitor}>Sans profil</IconLabel>} value={eur(staffRest)} />
+                        )}
+                      </StudioCard>
+                    </div>
+                  )}
+
+                  {(sessionReport.refundCount > 0 || sessionReport.correctionCount > 0) && (
+                    <div>
+                      <StudioSectionTitle>Corrections</StudioSectionTitle>
+                      <StudioCard>
+                        {sessionReport.refundCount > 0 && (
+                          <StudioRow
+                            label={<IconLabel icon={RotateCcw}>Annulations</IconLabel>}
+                            trailing={<span className="text-[13px] font-medium tabular-nums" style={{ color: 'var(--st-text-3)' }}>{sessionReport.refundCount}</span>}
+                            value={eur(sessionReport.refundTotal)}
+                          />
+                        )}
+                        {sessionReport.correctionCount > 0 && (
+                          <StudioRow label={<IconLabel icon={PenLine}>Tickets corrigés</IconLabel>} value={String(sessionReport.correctionCount)} />
+                        )}
+                      </StudioCard>
+                    </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-3 gap-3 items-center">
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-center">
-                    <span className="text-slate-400 font-semibold uppercase text-[9px] tracking-wider block mb-0.5">Espèces Théoriques</span>
-                    <div className="text-lg font-bold text-slate-800">{expectedCashTotal.toFixed(2)} €</div>
-                    <span className="text-[10px] text-slate-400 block mt-0.5">{sessionReport.openingFloat}€ + {sessionReport.totalCash}€</span>
-                  </div>
-
-                  <div className="bg-amber-50/50 p-3 rounded-xl border border-amber-200 text-center">
-                    <span className="text-amber-700 font-semibold uppercase text-[9px] tracking-wider block mb-1">Espèces Réelles</span>
-                    <div className="flex items-center justify-center gap-1">
-                      <input
-                        type="number"
-                        step="0.5"
-                        value={countedCashStr}
-                        onChange={(e) => setCountedCashStr(e.target.value)}
-                        className="w-28 text-center text-lg font-bold text-slate-900 bg-white border border-amber-300 rounded-lg py-1 focus:outline-none focus:border-amber-500"
+                {/* Colonne droite : clôture */}
+                <div className="flex flex-col gap-4">
+                  <div>
+                    <div className="w-full flex items-end justify-between px-1 mb-3">
+                      <h2 className="text-[22px] font-bold tracking-[-0.015em]">Clôture</h2>
+                      <button
+                        type="button"
+                        onClick={() => setCountedCashStr(expectedCashTotal.toFixed(2))}
+                        className="flex items-center gap-1.5 text-[13px] font-medium cursor-pointer active:scale-95 transition-transform duration-150"
+                        style={{ color: 'var(--st-text-2)' }}
+                      >
+                        <RotateCcw size={14} strokeWidth={1.75} />
+                        Compte exact
+                      </button>
+                    </div>
+                    <StudioCard>
+                      <StudioRow
+                        label="Espèces attendues"
+                        value={eur(expectedCashTotal)}
                       />
-                      <span className="text-sm font-bold text-slate-600">€</span>
-                    </div>
+                      <StudioRow
+                        label="Espèces comptées"
+                        trailing={
+                          <span className="flex items-center gap-2 flex-shrink-0">
+                            <input
+                              type="number"
+                              step="0.5"
+                              inputMode="decimal"
+                              value={countedCashStr}
+                              onChange={(e) => setCountedCashStr(e.target.value)}
+                              onFocus={(e) => e.target.select()}
+                              className="w-32 h-12 px-4 rounded-[14px] text-right text-[18px] font-semibold outline-none tabular-nums"
+                              style={{ background: 'var(--st-raised)', color: 'var(--st-text)', boxShadow: 'inset 0 0 0 1px var(--st-line)' }}
+                            />
+                            <span className="text-[16px]" style={{ color: 'var(--st-text-2)' }}>€</span>
+                          </span>
+                        }
+                      />
+                      <StudioRow
+                        label="Écart"
+                        trailing={
+                          <span className="text-[18px] font-semibold tabular-nums" style={{ color: discrepancy === 0 ? 'var(--st-text)' : discrepancy > 0 ? 'var(--st-warn)' : 'var(--st-danger)' }}>
+                            {discrepancy > 0 ? '+' : ''}{eur(discrepancy)}
+                          </span>
+                        }
+                        value={discrepancy === 0 ? 'Juste' : discrepancy > 0 ? 'Excédent' : 'Manquant'}
+                        tone={discrepancy === 0 ? 'ok' : discrepancy > 0 ? 'warn' : 'danger'}
+                      />
+                    </StudioCard>
                   </div>
 
-                  <div className={`p-3 rounded-xl border text-center ${discrepancy === 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : discrepancy > 0 ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
-                    <span className="font-semibold uppercase text-[9px] tracking-wider block mb-0.5">Écart de Caisse</span>
-                    <div className="text-lg font-bold">
-                      {discrepancy >= 0 ? '+' : ''}{discrepancy.toFixed(2)} €
-                    </div>
-                    <span className="text-[10px] block mt-0.5">
-                      {discrepancy === 0 ? 'Aucun écart' : discrepancy > 0 ? 'Excédent' : 'Manquant'}
-                    </span>
-                  </div>
-                </div>
-
-                {(sessionReport?.unpaidDeliveries?.length || 0) > 0 && (
-                  <div className="bg-purple-50 p-3 rounded-xl border border-purple-200 flex items-start gap-2.5">
-                    <AlertTriangle size={18} className="text-purple-600 shrink-0 mt-0.5" />
-                    <div className="text-xs text-purple-900">
-                      <span className="font-bold block">
-                        {sessionReport.unpaidDeliveries.length} livraison{sessionReport.unpaidDeliveries.length > 1 ? 's' : ''} pas encore réglée{sessionReport.unpaidDeliveries.length > 1 ? 's' : ''} ({sessionReport.unpaidDeliveries.reduce((t: number, o: any) => t + (Number(o.total_price) || 0), 0).toFixed(2)} €)
-                      </span>
-                      <span className="text-purple-700">
-                        Non comptées dans ce Z. À valider dans Suivi Commandes → Livraisons : {sessionReport.unpaidDeliveries.map((o: any) => `#${o.order_number}`).join(', ')}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {!isClosingConfirm ? (
-                  <button
-                    type="button"
-                    onClick={async () => { if (await requirePermission('z')) setIsClosingConfirm(true); }}
-                    className="w-full py-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all active:scale-95 shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Lock size={15} />
-                    <span>Clôturer la journée (Générer Ticket Z)</span>
-                  </button>
-                ) : (
-                  <div className="bg-amber-50 p-4 rounded-xl border border-amber-200 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <AlertTriangle size={20} className="text-amber-600 shrink-0" />
-                      <div>
-                        <span className="font-bold text-slate-900 text-xs block">Confirmer la clôture définitive ?</span>
-                        <span className="text-[11px] text-slate-500">Cette action fermera la session et imprimera le Ticket Z.</span>
+                  {unpaid.length > 0 && (
+                    <div className="rounded-[22px] px-5 py-4 flex items-start gap-3" style={{ background: 'var(--st-card)' }}>
+                      <Truck size={20} strokeWidth={1.75} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--st-warn)' }} />
+                      <div className="min-w-0">
+                        <div className="text-[16px] font-medium">
+                          {unpaid.length} livraison{unpaid.length > 1 ? 's' : ''} à régler · {eur(unpaidTotal)}
+                        </div>
+                        <div className="text-[13px] font-medium mt-1" style={{ color: 'var(--st-text-3)' }}>
+                          Hors Z · {unpaid.map((o: any) => `#${o.order_number}`).join(', ')}
+                        </div>
                       </div>
                     </div>
-                    <div className="flex gap-2 shrink-0">
-                      <button 
-                        type="button"
-                        onClick={() => setIsClosingConfirm(false)} 
-                        className="px-3 py-1.5 bg-white text-slate-600 rounded-lg text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer border border-slate-200"
-                      >
-                        Annuler
-                      </button>
-                      <button 
-                        type="button"
-                        onClick={handleCloseSession} 
-                        disabled={isProcessing} 
-                        className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold transition-all shadow-xs active:scale-95 cursor-pointer disabled:opacity-50"
-                      >
-                        {isProcessing ? "Clôture..." : "Confirmer la fermeture"}
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  )}
 
+                  {!isClosingConfirm ? (
+                    <StudioButton
+                      variant="primary"
+                      onClick={async () => { if (await requirePermission('z')) setIsClosingConfirm(true); }}
+                      className="w-full flex items-center justify-center gap-2.5"
+                    >
+                      <Lock size={18} strokeWidth={2} />
+                      Clôturer · Ticket Z
+                    </StudioButton>
+                  ) : (
+                    <div className="flex flex-col gap-3">
+                      <StudioNote>Ferme la caisse et imprime le Z</StudioNote>
+                      <div className="grid grid-cols-2 gap-3">
+                        <StudioButton onClick={() => setIsClosingConfirm(false)}>Annuler</StudioButton>
+                        <StudioButton variant="danger" onClick={handleCloseSession} disabled={isProcessing}>
+                          {isProcessing ? 'Clôture…' : 'Confirmer'}
+                        </StudioButton>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
             </div>

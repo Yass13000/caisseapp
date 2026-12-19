@@ -146,9 +146,32 @@ const PAY_BADGE: Record<PayKind, { label: string; cls: string }> = {
   card: { label: 'CB', cls: 'bg-slate-700 text-slate-200' },
 };
 
+// Moyen annoncé par le client pour une commande non payée (null : rien de précisé)
+const plannedUnpaid = (o: DeliveryOrder): 'CB' | 'ESP' | null => {
+  const m = norm(o.payment_method);
+  if (m.includes('carte') || m.includes('card') || /\bcb\b/.test(m)) return 'CB';
+  if (m.includes('esp') || m.includes('cash')) return 'ESP';
+  return null;
+};
+
 const PayBadge = ({ order }: { order: DeliveryOrder }) => {
-  const b = PAY_BADGE[getPayKind(order)];
-  return <span className={`px-1.5 py-0.5 text-[9px] font-black uppercase leading-none ${b.cls}`}>{b.label}</span>;
+  const kind = getPayKind(order);
+  if (kind === 'unpaid') {
+    // Non payée : à encaisser par le livreur, en gros, avec le moyen prévu
+    const planned = plannedUnpaid(order);
+    return (
+      <span className="px-2 py-1 text-xs font-black uppercase leading-none bg-red-600 text-white whitespace-nowrap">
+        {planned ? `À payer ${planned}` : 'Non payé'}
+      </span>
+    );
+  }
+  // Déjà payée (en ligne ou en caisse) : sticker vert, le livreur n'a rien à encaisser
+  const b = PAY_BADGE[kind];
+  return (
+    <span title={`Payée · ${b.label}`} className="px-2 py-1 text-xs font-black uppercase leading-none bg-emerald-500 text-white whitespace-nowrap">
+      Payé
+    </span>
+  );
 };
 
 const TimerBadge = React.memo(({ order, now, defaultPrepTime }: { order: DeliveryOrder; now: number; defaultPrepTime: number }) => {
