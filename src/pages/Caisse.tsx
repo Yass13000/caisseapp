@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
 import { startSignals, onSignal } from '@/lib/signals';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
+import { useStand, standPartnerIds } from '@/lib/stand';
 import { useCart } from '@/context/CartContext';
 import { toast } from 'sonner';
 import { 
@@ -1092,9 +1093,14 @@ const Caisse = () => {
 
   // Compteur des commandes du jour en attente de paiement (même périmètre que le suivi des commandes)
   const [pendingPaymentCount, setPendingPaymentCount] = useState(0);
+  // Stand (deux restaurants, une borne) : les commandes borne non payées de l'autre restaurant comptent aussi.
+  // Hors stand : liste vide, le compteur fonctionne exactement comme avant.
+  const standInfo = useStand(getActiveRestaurantId() || RESTAURANT_ID);
+  const standPartnersKey = standInfo ? standPartnerIds(getActiveRestaurantId() || RESTAURANT_ID).join(',') : '';
   useEffect(() => {
     const restoId = getActiveRestaurantId() || RESTAURANT_ID;
     if (!restoId || restoId === 'undefined' || restoId === 'null') return;
+    const partners = standPartnersKey ? standPartnersKey.split(',') : [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     // Heure d'ouverture de la caisse gardée 5 minutes : relue à chaque changement de commande,
@@ -1119,12 +1125,27 @@ const Caisse = () => {
         .neq('status', 'Annulée')
         .gte('created_at', start)
         .lte('created_at', end);
-      if (!cancelled && !error) setPendingPaymentCount(count || 0);
+      let partnerCount = 0;
+      if (partners.length > 0) {
+        const { count: c2, error: e2 } = await supabase
+          .from('orders')
+          .select('id', { count: 'exact', head: true })
+          .in('restaurant_id', partners)
+          .eq('order_origin', 'borne')
+          .eq('is_paid', false)
+          .neq('status', 'Annulée')
+          .gte('created_at', start)
+          .lte('created_at', end);
+        if (!e2) partnerCount = c2 || 0;
+      }
+      if (!cancelled && !error) setPendingPaymentCount((count || 0) + partnerCount);
     };
     // Rafale de changements (cuisine, impression, encaissement) : un seul recomptage toutes les 2 s au plus
     const scheduleRefresh = () => { clearTimeout(timer); timer = setTimeout(refresh, 2000); };
     refresh();
     const stopLive = subscribeOrders(restoId, scheduleRefresh);
+    // Une commande encaissée par l'autre caisse change de restaurant : son signal arrive sur le canal de l'autre
+    const stopPartners = partners.map(p => subscribeOrders(p, scheduleRefresh));
     // Retour sur la caisse (veille, autre fenêtre) : on se remet à jour
     const onVisible = () => { if (document.visibilityState === 'visible') scheduleRefresh(); };
     document.addEventListener('visibilitychange', onVisible);
@@ -1133,8 +1154,9 @@ const Caisse = () => {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
       stopLive();
+      stopPartners.forEach(stop => stop());
     };
-  }, []);
+  }, [standPartnersKey]);
   const activeDeliveryFee = orderType === 'LIVRAISON' ? (parseFloat(deliveryFee) || 0) : 0;
   const finalTotal = subtotal + activeDeliveryFee;
 

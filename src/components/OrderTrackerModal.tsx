@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
+import { useStand, standPartnerIds, standRestaurantName, isPartnerOrder, encaisserCommandeStand } from '@/lib/stand';
 import { 
   Calendar, 
   Clock, 
@@ -114,8 +115,17 @@ const ORDER_TYPE_LABELS = {
   [ORDER_TYPE_ID.LIVRAISON]: 'LIVRAISON'
 };
 
+/** Restaurant de cette caisse */
+const myRestoId = (): string =>
+  (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null)
+  || localStorage.getItem('pos_restaurant_id')
+  || RESTAURANT_ID;
+
 const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTAURANT" }: OrderTrackerModalProps) => {
   const [orders, setOrders] = useState<any[]>([]);
+  // Stand : les commandes borne non payées de l'autre restaurant s'affichent aussi ici. Hors stand : rien ne change.
+  const standInfo = useStand(myRestoId());
+  const standPartnersKey = standInfo ? standPartnerIds(myRestoId()).join(',') : '';
   // Onglets : commandes à encaisser au comptoir / livraisons payées au livreur
   const [view, setView] = useState<'encaisser' | 'livraisons'>('encaisser');
   const isDeliveryOrder = (o: any) => String(o?.order_type_id || '') === ORDER_TYPE_ID.LIVRAISON;
@@ -194,6 +204,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
    * false = payée ou annulée ailleurs entre-temps (la caissière est prévenue).
    */
   const savePayment = async (order: any, payload: any): Promise<boolean> => {
+    if (isPartnerOrder(myRestoId(), order)) return saveStandPayment(order, payload);
     const key = chargeKey(order.id);
     const { data: updated, error } = await supabase
       .from('orders')
@@ -220,6 +231,40 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     }
     clearCharge(key);
     return true;
+  };
+  /**
+   * Stand : commande borne de l'autre restaurant. La base la fait passer dans le restaurant de cette caisse
+   * (restaurant, session, paiement en une seule opération). false = encaissée ou annulée ailleurs entre-temps.
+   */
+  const saveStandPayment = async (order: any, payload: any): Promise<boolean> => {
+    const key = chargeKey(order.id);
+    const result = await encaisserCommandeStand(order.id, myRestoId(), payload);
+    if (result?.ok) {
+      clearCharge(key);
+      return true;
+    }
+    if (result?.raison === 'caisse_fermee') {
+      toast.error("Veuillez ouvrir la caisse d'abord !");
+      return false;
+    }
+    const charge = getCharge(key);
+    // Même paiement carte déjà enregistré ici (réponse perdue) : c'est bon
+    if (charge && result?.raison === 'deja_encaissee') {
+      const { data: current } = await supabase.from('orders').select(ORDER_STATE_COLUMNS).eq('id', order.id).maybeSingle();
+      if (current && isSamePayment(current as any, { ...payload, total_price: order.total_price, cash_amount: payload.cash_amount ?? (current as any).cash_amount })) {
+        clearCharge(key);
+        return true;
+      }
+    }
+    toast.error(result?.raison === 'annulee' ? "Commande annulée entre-temps"
+      : result?.raison === 'introuvable' ? "Commande introuvable"
+      : "Commande déjà encaissée");
+    if (charge) {
+      logAction('correction', { orderId: order.id, details: { carte_debitee: charge.cents / 100, code_tpe: charge.code, bloque: true } });
+      window.alert(`Carte débitée en trop : ${chargeLabel(charge)}\nRemboursez le client depuis SumUp.`);
+    }
+    setOrders(prev => prev.filter(o => o.id !== order.id));
+    return false;
   };
   const [optionGroupMapping, setOptionGroupMapping] = useState<Record<string, string>>({});
   
@@ -305,6 +350,28 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         .order('created_at', { ascending: sortOrderRef.current === 'asc' });
 
       if (error) throw error;
+      // Stand : commandes borne non payées de l'autre restaurant (aucune requête en plus hors stand)
+      const partners = standPartnerIds(activeRestoId);
+      if (partners.length > 0) {
+        const { data: partnerData, error: partnerErr } = await supabase
+          .from('orders')
+          .select('*')
+          .in('restaurant_id', partners)
+          .eq('order_origin', 'borne')
+          .eq('is_paid', false)
+          .neq('status', 'Annulée')
+          .gte('created_at', startOfDay)
+          .lte('created_at', endOfDay);
+        if (!partnerErr && partnerData?.length) {
+          const asc = sortOrderRef.current === 'asc';
+          const merged = [...(data || []), ...partnerData].sort((a: any, b: any) => {
+            const d = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+            return asc ? d : -d;
+          });
+          setOrders(merged);
+          return;
+        }
+      }
       setOrders(data || []);
     } catch (e) {
       if (!silent) toast.error("Erreur lors de la récupération des commandes");
@@ -348,16 +415,22 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
     // Rafale d'événements → un seul rechargement
     let reloadTimer: ReturnType<typeof setTimeout> | null = null;
-    const stopLive = subscribeOrders(activeRestoId, () => {
+    const onChange = () => {
       if (reloadTimer) clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => { reloadTimer = null; fetchPendingOrders(true); }, 600);
-    });
+    };
+    const stopLive = subscribeOrders(activeRestoId, onChange);
+    // Stand : une commande encaissée par l'autre caisse change de restaurant, son signal arrive sur le canal de l'autre
+    const partners = standPartnersKey ? standPartnersKey.split(',') : [];
+    const stopPartners = partners.map(p => subscribeOrders(p, onChange));
+    if (partners.length > 0) fetchPendingOrders(true);
 
     return () => {
       if (reloadTimer) clearTimeout(reloadTimer);
       stopLive();
+      stopPartners.forEach(stop => stop());
     };
-  }, []);
+  }, [standPartnersKey]);
 
   const changeDay = (days: number) => {
     const [year, month, day] = filterDate.split('-').map(Number);
@@ -388,6 +461,11 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
   const handleSelectOrder = async (order: any) => {
     if (!(await requirePermission('rouvrir'))) return;
+    // Stand : la commande de l'autre restaurant s'encaisse directement (bouton Encaisser), sans passer par le panier
+    if (isPartnerOrder(myRestoId(), order)) {
+      toast.error("Commande de l'autre restaurant : encaissez-la directement");
+      return;
+    }
     let items = [];
     try {
       // Calcul commun (aussi vérifié par « npm run verif:encaissement »)
@@ -495,7 +573,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     if (payingOrderIdsRef.current.has(lockKey)) return;
     payingOrderIdsRef.current.add(lockKey);
     try {
-      const activeRestoId = getActiveRestoId(order.restaurant_id)
+      const activeRestoId = getActiveRestoId(isPartnerOrder(myRestoId(), order) ? undefined : order.restaurant_id)
         || (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null)
         || localStorage.getItem('pos_restaurant_id')
         || RESTAURANT_ID;
@@ -550,7 +628,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     if (payingOrderIdsRef.current.has(lockKey)) return;
     payingOrderIdsRef.current.add(lockKey);
     try {
-      const activeRestoId = getActiveRestoId(order.restaurant_id) 
+      const activeRestoId = getActiveRestoId(isPartnerOrder(myRestoId(), order) ? undefined : order.restaurant_id) 
         || (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null) 
         || localStorage.getItem('pos_restaurant_id') 
         || RESTAURANT_ID;
@@ -638,7 +716,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     payingOrderIdsRef.current.add(lockKey);
     setIsProcessing(true);
     try {
-      const activeRestoId = getActiveRestoId(paymentOrder.restaurant_id) 
+      const activeRestoId = getActiveRestoId(isPartnerOrder(myRestoId(), paymentOrder) ? undefined : paymentOrder.restaurant_id) 
         || (typeof getActiveRestaurantId === 'function' ? getActiveRestaurantId() : null) 
         || localStorage.getItem('pos_restaurant_id') 
         || RESTAURANT_ID;
@@ -955,6 +1033,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                       : (isApp ? 'App' : isCaisse ? 'Caisse' : 'Borne');
 
                     const clientLabel = order.customer_name || `Client ${originLabel}`;
+                    // Stand : nom du restaurant d'où vient la commande (borne de l'hôte)
+                    const partnerName = isPartnerOrder(myRestoId(), order) ? standRestaurantName(myRestoId(), String(order.restaurant_id)) : '';
                     const typeLabel = ORDER_TYPE_LABELS[order.order_type_id] || 'SUR PLACE';
 
                     return (
@@ -977,6 +1057,9 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-widest ${typeLabel === 'LIVRAISON' ? 'bg-purple-100 text-purple-600' : typeLabel === 'EMPORTER' ? 'bg-orange-100 text-orange-600' : 'bg-green-100 text-green-600'}`}>
                                 {typeLabel}
                                 </span>
+                                {partnerName && (
+                                  <span className="px-1.5 text-[11px] font-semibold text-gray-500">{partnerName}</span>
+                                )}
                                 {/* Tickets cuisine et caisse déjà imprimés : l'encaissement ne les ressortira pas */}
                                 {!isCaisse && order.kitchen_printed_at && (
                                   <span className="inline-flex items-center gap-1.5 px-1.5 text-[11px] font-semibold text-gray-500">
