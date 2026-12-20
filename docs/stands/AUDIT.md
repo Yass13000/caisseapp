@@ -291,3 +291,12 @@ Règle absolue : les restaurants actuels et les franchises actuelles (Regal Food
 | Commit | Seulement les lignes du stand : les changements des autres sessions dans les mêmes fichiers restent non commités |
 
 Pas encore essayé : un vrai stand actif avec deux caisses (aucun stand activé).
+
+**20 décembre 2026 — créer le restaurant du stand en un clic (master).**
+
+- Fiche restaurant, onglet « Franchise & Stand » : nom de l'autre société puis « Créer ».
+- Base (`04-creer-restaurant-stand.sql`, appliqué) : `master_creer_restaurant_stand`, super admin seulement.
+- Copie : fiche (logo, couleurs, modes, délais, TVA, adresse), toute la carte par la franchise (même carte et fidélité commune ensuite), images, zones de livraison, horaires, protection des commandes. Pas copiés : adresse web, domaine, infos légales (autre société).
+- Le stand est créé coupé : on coche « Actif » avant l'ouverture des caisses.
+- Refusé si le restaurant est déjà dans un stand ou dans une franchise de plusieurs restaurants : une franchise existante n'est jamais touchée.
+- Essai sur Big Hunks, annulé à la fin : catégories 15/15, produits 82/82, options 56/56, groupes 17/17, liens produits 122/122, liens options 57/57, images 5/5, zones 2/2, horaires 7/7 ; carte de Big Hunks intacte ; rien n'est resté en base.
