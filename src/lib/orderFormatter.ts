@@ -681,8 +681,11 @@ export const formatOrderPaymentForReceipt = (order: any): string => {
   }
 
   const origin = String(order?.order_origin || '').toLowerCase();
+  // Commande appli réglée au comptoir : pas de paiement en ligne enregistré sur la commande
+  const payeeAuComptoir = !!order && 'sumup_checkout_id' in order && !order.sumup_checkout_id;
   const isOnlinePayment =
     isPaid &&
+    !payeeAuComptoir &&
     (origin === 'app' || origin === 'web' || norm.includes('stripe') || norm.includes('online') || norm.includes('ligne')) &&
     methodCode === 'C.B.';
 
