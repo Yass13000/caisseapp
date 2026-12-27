@@ -1,12 +1,19 @@
+import { createPortal } from "react-dom"
 import { useTheme } from "next-themes"
 import { Toaster as Sonner, toast } from "sonner"
+
+// Une erreur doit pouvoir être lue : 0,8 s suffit pour une confirmation, pas pour « Commande déjà encaissée »
+const DUREE_ERREUR = 3000
+const afficherErreur = toast.error
+toast.error = (message, options) => afficherErreur(message, { duration: DUREE_ERREUR, ...options })
 
 type ToasterProps = React.ComponentProps<typeof Sonner>
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
 
-  return (
+  // Posés directement sur la page : dans l'application, ils passaient derrière les fenêtres (suivi, stocks, clôture)
+  return createPortal(
     <Sonner
       theme={theme as ToasterProps["theme"]}
       className="toaster group"
@@ -28,7 +35,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
         },
       }}
       {...props}
-    />
+    />,
+    document.body
   )
 }
 

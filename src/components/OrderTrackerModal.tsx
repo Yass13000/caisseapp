@@ -288,26 +288,27 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
   const sessionOpenCacheRef = useRef<{ restoId: string; at: number; openedAt: string | null } | null>(null);
 
-  // Récupération de la session active de caisse
+  /** Session ouverte où compter le paiement. Sinon dit pourquoi et rend null : rien n'est débité */
   const resolveActiveSessionId = async (restoId: string): Promise<string | null> => {
     const local = localStorage.getItem('pos_session_id');
     if (local && local !== 'null' && local !== 'undefined') return local;
 
-    try {
-      const { data } = await supabase
-        .from('cash_sessions')
-        .select('id')
-        .eq('restaurant_id', restoId)
-        .eq('status', 'OPEN')
-        .is('closed_at', null)
-        .order('opened_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      return data?.id || null;
-    } catch {
+    // Lecture ratée (coupure) : on ne sait pas si la caisse est ouverte, et un paiement ne pourrait pas être enregistré
+    const { data, error } = await supabase
+      .from('cash_sessions')
+      .select('id')
+      .eq('restaurant_id', restoId)
+      .eq('status', 'OPEN')
+      .is('closed_at', null)
+      .order('opened_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      toast.error("Pas d'internet, réessayez");
       return null;
     }
+    if (!data?.id) toast.error("Veuillez ouvrir la caisse d'abord !");
+    return data?.id || null;
   };
 
   const fetchPendingOrders = async (silent = false) => {
@@ -581,10 +582,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         || localStorage.getItem('pos_restaurant_id')
         || RESTAURANT_ID;
       const activeSessionId = await resolveActiveSessionId(activeRestoId);
-      if (!activeSessionId) {
-        toast.error("Veuillez ouvrir la caisse d'abord !");
-        return;
-      }
+      if (!activeSessionId) return;
       const total = Number(order.total_price) || 0;
       const updatePayload: any = {
         is_paid: true,
@@ -631,10 +629,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       // Le paiement doit compter dans la session OUVERTE (et pas celle où la commande a été créée)
       const activeSessionId = await resolveActiveSessionId(activeRestoId);
-      if (!activeSessionId) {
-        toast.error("Veuillez ouvrir la caisse d'abord !");
-        return;
-      }
+      if (!activeSessionId) return;
 
       // Commande comptoir / borne : le montant part sur le TPE. Une livraison est seulement validée.
       const isDelivery = String(order?.order_type_id || '') === ORDER_TYPE_ID.LIVRAISON;
@@ -706,10 +701,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       // Le paiement doit compter dans la session OUVERTE (et pas celle où la commande a été créée)
       const activeSessionId = await resolveActiveSessionId(activeRestoId);
-      if (!activeSessionId) {
-        toast.error("Veuillez ouvrir la caisse d'abord !");
-        return;
-      }
+      if (!activeSessionId) return;
 
       const isDelivery = String(paymentOrder?.order_type_id || '') === ORDER_TYPE_ID.LIVRAISON;
       const paid = await chargeOnTerminal(paymentOrder, method, cashAmount, isDelivery);

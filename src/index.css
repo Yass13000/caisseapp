@@ -165,7 +165,14 @@ p, span, h1, h2, h3, div, button {
    7. Z-INDEX MAXIMAL DES TOASTS (SONNER)
    ========================================= */
 .sonner-toaster, [data-sonner-toaster] {
-  z-index: 999999 !important;
+  z-index: 99999999 !important;
+}
+/* Un message ne bloque jamais le bouton qui est dessous */
+[data-sonner-toast] {
+  pointer-events: none !important;
+}
+[data-sonner-toast] button {
+  pointer-events: auto !important;
 }
 /* =========================================
    STYLE STUDIO (écrans de gestion) — mêmes variables que la borne
