@@ -1,5 +1,7 @@
 // Règles communes : ne jamais écraser une commande payée ou annulée entre-temps.
 
+import { ORDER_TYPE_ID } from '@/lib/orderTypes';
+
 export interface OrderState {
   is_paid?: boolean | null;
   payment_status?: string | null;
@@ -73,3 +75,10 @@ export const scheduledMs = (raw?: string | null): number | null => {
   const t = new Date(/[zZ]$|[+-]\d{2}(:?\d{2})?$/.test(s) ? s : `${s}Z`).getTime();
   return Number.isFinite(t) ? t : null;
 };
+
+/**
+ * Stand : commandes de l'autre restaurant proposées aussi à cette caisse (borne et appli, à régler au comptoir).
+ * Celle qui encaisse prend la vente. Les livraisons restent à la caisse de l'hôte, qui règle ses livreurs.
+ */
+export const aReglerAuStand = <T extends { in: (c: string, v: string[]) => any; or: (f: string) => any }>(requete: T): T =>
+  requete.in('order_origin', ['borne', 'app']).or(`order_type_id.is.null,order_type_id.neq.${ORDER_TYPE_ID.LIVRAISON}`);

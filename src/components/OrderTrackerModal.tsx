@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { claimTickets } from '@/lib/borneKitchenPrint';
-import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildClientReceiptPayload, buildKitchenReceiptPayload, kitchenCustomerName, stripComplementFromAddress, flattenTicketComment } from '@/lib/orderFormatter';
+import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildClientReceiptPayload, buildKitchenReceiptPayload, kitchenCustomerName, stripComplementFromAddress, flattenTicketComment, plannedForLabel } from '@/lib/orderFormatter';
 import { getActiveRestoId } from '@/lib/loyaltyPoints';
 import { mapOrderItemsForTill, extractOrderItems, orderItemName } from '@/lib/loadedOrderPricing';
 import { PaymentModal } from '@/pages/Caisse';
@@ -33,7 +33,7 @@ import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { staffOrderFields, logAction } from '@/lib/staff';
 import { chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
-import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince } from '@/lib/orderGuards';
+import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 import { HelpButton } from '@/components/help/HelpCenter';
@@ -121,9 +121,12 @@ const myRestoId = (): string =>
   || localStorage.getItem('pos_restaurant_id')
   || RESTAURANT_ID;
 
+/** Stand : la vente appartient à la société qui encaisse, son ticket client porte donc son nom. Hors stand : rien. */
+const vendeur = (order: any): { restaurant_id?: string } => (isPartnerOrder(myRestoId(), order) ? { restaurant_id: myRestoId() } : {});
+
 const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTAURANT" }: OrderTrackerModalProps) => {
   const [orders, setOrders] = useState<any[]>([]);
-  // Stand : les commandes borne non payées de l'autre restaurant s'affichent aussi ici. Hors stand : rien ne change.
+  // Stand : les commandes borne et appli non payées de l'autre restaurant s'affichent aussi ici. Hors stand : rien ne change.
   const standInfo = useStand(myRestoId());
   const standPartnersKey = standInfo ? standPartnerIds(myRestoId()).join(',') : '';
   // Onglets : commandes à encaisser au comptoir / livraisons payées au livreur
@@ -351,18 +354,17 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         .order('created_at', { ascending: sortOrderRef.current === 'asc' });
 
       if (error) throw error;
-      // Stand : commandes borne non payées de l'autre restaurant (aucune requête en plus hors stand)
+      // Stand : commandes borne et appli non payées de l'autre restaurant (aucune requête en plus hors stand)
       const partners = standPartnerIds(activeRestoId);
       if (partners.length > 0) {
-        const { data: partnerData, error: partnerErr } = await supabase
+        const { data: partnerData, error: partnerErr } = await aReglerAuStand(supabase
           .from('orders')
           .select('*')
           .in('restaurant_id', partners)
-          .eq('order_origin', 'borne')
           .eq('is_paid', false)
           .neq('status', 'Annulée')
           .gte('created_at', startOfDay)
-          .lte('created_at', endOfDay);
+          .lte('created_at', endOfDay));
         if (!partnerErr && partnerData?.length) {
           const asc = sortOrderRef.current === 'asc';
           const merged = [...(data || []), ...partnerData].sort((a: any, b: any) => {
@@ -663,8 +665,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       const ticketsOut = !isFromCaisse && (await claimTickets(order.id)) === 'taken';
 
       const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-      if (isAutoPrintReceiptEnabled && !ticketsOut) {
-        await printOrder({ ...order, ...updatePayload }, false);
+      if (isAutoPrintReceiptEnabled && (!ticketsOut || isPartnerOrder(myRestoId(), order))) {
+        await printOrder({ ...order, ...updatePayload, ...vendeur(order) }, false);
       }
 
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -753,8 +755,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       const ticketsOut = !isFromCaisse && (await claimTickets(paymentOrder.id)) === 'taken';
 
       const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-      if (isAutoPrintReceiptEnabled && !ticketsOut) {
-        await printOrder(updatedOrder, false);
+      if (isAutoPrintReceiptEnabled && (!ticketsOut || isPartnerOrder(myRestoId(), paymentOrder))) {
+        await printOrder({ ...updatedOrder, ...vendeur(paymentOrder) }, false);
       }
 
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -780,7 +782,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   const handleDeleteOrder = async (e: React.MouseEvent, order: any) => {
     e.stopPropagation();
     if (!(await requirePermission('annuler'))) return;
-    const confirmDelete = window.confirm(`Annuler la commande #${order.order_number || order.id.toString().slice(0, 4)} ?\nElle restera consultable dans l'historique des commandes.`);
+    const confirmDelete = window.confirm(`Annuler la commande #${order.order_number || order.id.toString().slice(0, 4)}${isPartnerOrder(myRestoId(), order) ? ` de ${standRestaurantName(myRestoId(), String(order.restaurant_id)) || "l'autre caisse"}` : ''} ?\nElle restera consultable dans l'historique des commandes.`);
     if (!confirmDelete) return;
 
     try {
@@ -1025,6 +1027,9 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-widest ${typeLabel === 'LIVRAISON' ? 'bg-purple-100 text-purple-600' : typeLabel === 'EMPORTER' ? 'bg-orange-100 text-orange-600' : 'bg-green-100 text-green-600'}`}>
                                 {typeLabel}
                                 </span>
+                                {partnerName && plannedForLabel(order) && (
+                                  <span className="px-1.5 text-[11px] font-black text-secondary">{plannedForLabel(order)}</span>
+                                )}
                                 {partnerName && (
                                   <span className="px-1.5 text-[11px] font-semibold text-gray-500">{partnerName}</span>
                                 )}
@@ -1077,9 +1082,11 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                             <div className={`w-10 h-10 rounded-lg flex items-center justify-center transition-all shadow-sm flex-shrink-0 ${expandedOrderId === order.id ? 'bg-secondary text-white' : 'bg-gray-100 text-gray-400'}`}>
                               {expandedOrderId === order.id ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
                             </div>
+                            {!isPartnerOrder(myRestoId(), order) && (
                             <button onClick={(e) => { e.stopPropagation(); handleSelectOrder(order); }} className="h-10 px-4 bg-secondary text-white rounded-lg font-black uppercase text-xs hover:bg-secondary/90 active:scale-95 transition-all shadow-sm flex items-center justify-center flex-shrink-0" title="Ouvrir en caisse">
                               Ouvrir
                             </button>
+                            )}
                             {view === 'livraisons' ? (() => {
                               const planned = plannedDeliveryPay(order);
                               const mk = (m: 'CB' | 'Espèces') => {

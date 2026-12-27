@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
+import { standPartnerIds } from '@/lib/stand';
 import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildKitchenReceiptPayload, kitchenCustomerName, flattenTicketComment } from '@/lib/orderFormatter';
 import { DeliveryDispatchModal } from '@/components/DeliveryDispatchModal';
 import { toast } from 'sonner';
@@ -478,6 +479,8 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
     const onVisible = () => { if (document.visibilityState === 'visible') scheduleReload(); };
     document.addEventListener('visibilitychange', onVisible);
 
+    // Stand : une commande d'ici encaissée par l'autre société change de restaurant ; seul son canal le dit (vide hors stand)
+    const stopVoisins = standPartnerIds(restoId).map((id) => subscribeOrders(id, (c) => { if (c.eventType === 'UPDATE') scheduleReload(); }));
     const stopLive = subscribeOrders(restoId, (c) => {
       if (c.eventType === 'RESYNC') { scheduleReload(); return; }
       if (c.eventType === 'DELETE') {
@@ -497,6 +500,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
       window.clearInterval(safety);
       document.removeEventListener('visibilitychange', onVisible);
       stopLive();
+      stopVoisins.forEach((stop) => stop());
     };
   }, []);
 

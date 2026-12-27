@@ -49,7 +49,7 @@ const OrdersDashboardModal = React.lazy(() => import('@/components/OrdersDashboa
 import DeliveryPaymentModal, { type DeliveryPayChoice } from '@/components/DeliveryPaymentModal';
 import NewtonsCradleLoader from '@/components/NewtonsCradleLoader';
 import { CART_KEY, chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
-import { ORDER_STATE_COLUMNS, decideOfflineUpdate, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince } from '@/lib/orderGuards';
+import { ORDER_STATE_COLUMNS, decideOfflineUpdate, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 import CashSessionModal from '@/components/CashSessionModal';
@@ -1127,15 +1127,14 @@ const Caisse = () => {
         .lte('created_at', end);
       let partnerCount = 0;
       if (partners.length > 0) {
-        const { count: c2, error: e2 } = await supabase
+        const { count: c2, error: e2 } = await aReglerAuStand(supabase
           .from('orders')
           .select('id', { count: 'exact', head: true })
           .in('restaurant_id', partners)
-          .eq('order_origin', 'borne')
           .eq('is_paid', false)
           .neq('status', 'Annulée')
           .gte('created_at', start)
-          .lte('created_at', end);
+          .lte('created_at', end));
         if (!e2) partnerCount = c2 || 0;
       }
       if (!cancelled && !error) setPendingPaymentCount((count || 0) + partnerCount);
