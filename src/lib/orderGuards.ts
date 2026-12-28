@@ -56,6 +56,16 @@ export const keepSyncConflict = (ticket: any, reason: string): boolean => {
     return true;
   } catch { return false; }
 };
+export interface SyncConflict { at: string; reason: string; ticket: any }
+export const listSyncConflicts = (): SyncConflict[] => {
+  try { const l = JSON.parse(localStorage.getItem(CONFLICTS) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+};
+/** Ticket vérifié par le gérant : retiré de la liste */
+export const dropSyncConflict = (at: string): SyncConflict[] => {
+  const rest = listSyncConflicts().filter(c => c.at !== at);
+  try { localStorage.setItem(CONFLICTS, JSON.stringify(rest)); } catch { /* reste affiché la prochaine fois */ }
+  return rest;
+};
 
 /**
  * Début de la liste « à encaisser » d'aujourd'hui : minuit, ou l'ouverture de la caisse si elle

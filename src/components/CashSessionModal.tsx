@@ -12,6 +12,7 @@ import { requirePermission } from '@/components/PermissionGate';
 import { staffSessionFields, logAction } from '@/lib/staff';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { LectureRatee, lectureRateeMot } from '@/components/LectureRatee';
+import { dropSyncConflict, listSyncConflicts, type SyncConflict } from '@/lib/orderGuards';
 import { StudioCard, StudioRow, StudioSectionTitle, StudioButton, StudioChip, StudioStatus, StudioNote } from '@/components/ui/studio';
 
 // Supabase rend 1000 lignes au plus par lecture : on lit page par page pour ne jamais tronquer un Z
@@ -66,6 +67,8 @@ const CashSessionModal = ({
   const [isClosingConfirm, setIsClosingConfirm] = useState(false);
   // Message affiché DANS la fenêtre (les messages volants passent sous le voile et ne durent que 0,8 s) :
   // il reste jusqu'au prochain geste
+  // Ventes hors ligne écartées à l'envoi (commande payée ou annulée ailleurs) : à vérifier avant le Z
+  const [ecartes, setEcartes] = useState<SyncConflict[]>(() => listSyncConflicts());
   const [notice, setNotice] = useState<{ tone: 'warn' | 'danger' | 'ok'; text: string } | null>(null);
   // Tickets restés sur cette caisse : prévenu une fois, le second appui clôture sans eux
   const [offlineAck, setOfflineAck] = useState(false);
@@ -261,8 +264,7 @@ const CashSessionModal = ({
       };
 
       setSessionReport(reportObj);
-      // Champ vide : les espèces se comptent, elles ne se recopient pas du montant attendu
-      if (!opts.keepCounted) setCountedCashStr('');
+      if (!opts.keepCounted) setCountedCashStr(expectedCashVal.toFixed(2));
       return reportObj;
     } catch (err) {
       console.error("Erreur rapport caisse :", err);
@@ -784,6 +786,26 @@ const CashSessionModal = ({
                       />
                     </StudioCard>
                   </div>
+
+                  {ecartes.length > 0 && (
+                    <div>
+                      <StudioSectionTitle>Tickets à vérifier</StudioSectionTitle>
+                      <StudioCard>
+                        {ecartes.map(c => (
+                          <div key={c.at} className="flex items-center gap-3 px-5 py-3 min-h-[72px]">
+                            <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--st-warn)' }} />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[18px] font-medium tabular-nums">
+                                {eur(Number(c.ticket?.total_price) || 0)} · {c.ticket?.is_paid ? c.ticket?.payment_method || 'Payé' : 'Non payé'}
+                              </p>
+                              <p className="text-[13px] font-medium first-letter:uppercase" style={{ color: 'var(--st-text-2)' }}>{c.reason}</p>
+                            </div>
+                            <StudioButton onClick={() => setEcartes(dropSyncConflict(c.at))}>Vérifié</StudioButton>
+                          </div>
+                        ))}
+                      </StudioCard>
+                    </div>
+                  )}
 
                   {unpaid.length > 0 && (
                     <div className="rounded-[22px] px-5 py-4 flex items-start gap-3" style={{ background: 'var(--st-card)' }}>

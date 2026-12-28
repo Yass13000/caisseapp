@@ -136,6 +136,20 @@ export const kitchenAlreadyPrinted = async (orderId: any): Promise<boolean> => {
   }
 };
 
+// Bon réparti sur plusieurs imprimantes dont une en panne : celles déjà servies, par commande, ne réimpriment pas
+const dejaServies = new Map<string, string[]>();
+const imprimerCuisine = async (api: any, order: any, payload: any): Promise<boolean> => {
+  const cle = String(order?.id ?? '');
+  const servies = dejaServies.get(cle);
+  const res = await api.printReceipt(servies?.length ? { ...payload, skipGroups: servies } : payload, getSetting('imprimante_cuisine', undefined) || undefined);
+  if (res?.success) dejaServies.delete(cle);
+  else if (res?.printedGroups?.length) {
+    dejaServies.set(cle, res.printedGroups.map(String));
+    if (dejaServies.size > 200) dejaServies.delete(dejaServies.keys().next().value as string);
+  }
+  return !!res?.success;
+};
+
 /** Imprime le ticket cuisine d'une commande borne ; true si l'imprimante l'a accepté. */
 export const printBorneKitchenTicket = async (order: any, restaurantId: string): Promise<boolean> => {
   const api = (window as any).electronAPI;
@@ -154,10 +168,8 @@ export const printBorneKitchenTicket = async (order: any, restaurantId: string):
     customer_name: kitchenCustomerName(order.customer_name),
   });
   payload.comment = flattenTicketComment(order.comment || '');
-  const printerName = getSetting('imprimante_cuisine', undefined) || undefined;
   try {
-    const res = await api.printReceipt(payload, printerName);
-    return !!res?.success;
+    return await imprimerCuisine(api, order, payload);
   } catch {
     return false;
   }
@@ -187,8 +199,7 @@ export const printAppOrderTickets = async (order: any, restaurantId: string): Pr
     });
     payload.comment = flattenTicketComment(order.comment || '');
     try {
-      const res = await api.printReceipt(payload, getSetting('imprimante_cuisine', undefined) || undefined);
-      if (!res?.success) return false;
+      if (!(await imprimerCuisine(api, order, payload))) return false;
     } catch {
       return false;
     }

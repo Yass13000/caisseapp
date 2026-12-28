@@ -51,6 +51,8 @@ const OrdersDashboardModal = React.lazy(() => import('@/components/OrdersDashboa
 import DeliveryPaymentModal, { type DeliveryPayChoice } from '@/components/DeliveryPaymentModal';
 import NewtonsCradleLoader from '@/components/NewtonsCradleLoader';
 import { CART_KEY, chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
+import { imprimerTicket } from '@/lib/ticketsRates';
+import { DELAI_ENREGISTREMENT_MS, avecDelai, estRefusDefinitif } from '@/lib/erreursBase';
 import { ORDER_STATE_COLUMNS, decideOfflineUpdate, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
@@ -106,9 +108,8 @@ const ORDER_TYPE_CONFIG: Record<string, { label: string; icon: string }> = {
 
 // 🟢 Extraction fiable de l'ID numérique produit (même sur 'loaded-15196-0-208' ou '208-var_12')
 
-// Erreur renvoyée par PostgREST/Postgres (a un code) vs coupure réseau (pas de code)
-const isDbRejection = (e: any): boolean =>
-  !!e && typeof e.code === 'string' && e.code !== '' && !/fetch|network/i.test(String(e.message || ''));
+// Délai maximal d'un enregistrement : seulement si la vente peut être gardée sur l'appareil (Windows, Android)
+const delaiVente = () => ((window as any).electronAPI?.saveOfflineOrder ? DELAI_ENREGISTREMENT_MS : 0);
 
 const describeDbError = (e: any): string =>
   e && typeof e === 'object'
@@ -274,12 +275,7 @@ const generateAndPrintReceipt = async (
     groupMapping
   });
 
-  try {
-    const result = await (window as any).electronAPI.printReceipt(orderPayloadData, printerName);
-    if (!result?.success) toast.error("Erreur avec l'imprimante caisse !");
-  } catch (error) { 
-    console.error("Erreur API impression caisse :", error); 
-  }
+  await imprimerTicket('caisse', orderNumber, orderPayloadData, printerName);
 };
 
 const generateAndPrintKitchenTicket = async (
@@ -302,12 +298,7 @@ const generateAndPrintKitchenTicket = async (
     customer_name: kitchenCustomerName(customerName)
   });
 
-  try {
-    const result = await (window as any).electronAPI.printReceipt(kitchenPayloadData, printerName);
-    if (!result?.success) toast.error("Erreur avec l'imprimante cuisine !");
-  } catch (error) { 
-    console.error("Erreur API impression cuisine :", error); 
-  }
+  await imprimerTicket('cuisine', orderNumber, kitchenPayloadData, printerName);
 };
 
 /**
@@ -971,7 +962,7 @@ const Caisse = () => {
   const [optionGroupMapping, setOptionGroupMapping] = useState<Record<string, string>>({});
 
   const customToast = (msg: string, type: 'success' | 'error' = 'success', options = {}) => 
-    toast[type](msg, { duration: 800, ...options });
+    toast[type](msg, { duration: type === 'error' ? 5000 : 800, ...options });
 
   useEffect(() => {
     const handleRestoChanged = (e?: any) => {
@@ -1073,6 +1064,15 @@ const Caisse = () => {
     }
   };
 
+  /** Vente gardée sur la caisse en secours : cadeaux donnés mais points pas débités, noté sur la commande */
+  const avecAlerteFidelite = (vente: any) => {
+    const pts = caisseRewardPoints(cartState.items);
+    if (loyaltyClientRef.current) customToast(pts > 0 ? "Points fidélité non débités" : "Hors ligne : points fidélité non crédités", "error");
+    if (pts <= 0) return vente;
+    const alerte = `[⚠️ POINTS FIDÉLITÉ NON DÉBITÉS (${pts} pts) : vente hors ligne — à retirer manuellement]`;
+    return { ...vente, comment: [alerte, vente.comment].filter(Boolean).join(' ') };
+  };
+
   const unlinkLoyaltyClient = () => {
     // Sans client, plus de récompense offerte
     cartState.items.forEach((it: any) => {
@@ -1097,8 +1097,9 @@ const Caisse = () => {
   const [pendingPaymentCount, setPendingPaymentCount] = useState(0);
   // Stand (deux restaurants, une borne) : les commandes borne non payées de l'autre restaurant comptent aussi.
   // Hors stand : liste vide, le compteur fonctionne exactement comme avant.
-  const standInfo = useStand(getActiveRestaurantId() || RESTAURANT_ID);
-  const standPartnersKey = standInfo ? standPartnerIds(getActiveRestaurantId() || RESTAURANT_ID).join(',') : '';
+  const restoRendu = useMemo(() => getActiveRestaurantId() || RESTAURANT_ID, [posRestoId]);
+  const standInfo = useStand(restoRendu);
+  const standPartnersKey = standInfo ? standPartnerIds(restoRendu).join(',') : '';
   useEffect(() => {
     const restoId = getActiveRestaurantId() || RESTAURANT_ID;
     if (!restoId || restoId === 'undefined' || restoId === 'null') return;
@@ -1256,11 +1257,11 @@ const Caisse = () => {
 
   // Session réellement ouverte en base pour ce restaurant.
   // string = id ouvert, null = aucune session ouverte, undefined = base injoignable
-  const fetchOpenSessionId = async (): Promise<string | null | undefined> => {
-    const restoId = posRestoId || getActiveRestaurantId();
+  const fetchOpenSessionId = async (autreResto?: string): Promise<string | null | undefined> => {
+    const restoId = autreResto || posRestoId || getActiveRestaurantId();
     if (!restoId) return null;
     try {
-      const { data, error } = await supabase
+      const { data, error } = await avecDelai(supabase
         .from('cash_sessions')
         .select('id')
         .eq('restaurant_id', restoId)
@@ -1268,9 +1269,9 @@ const Caisse = () => {
         .is('closed_at', null)
         .order('opened_at', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle(), 5000);
       if (error) return undefined;
-      garderSession(restoId, data?.id ?? null);
+      if (!autreResto) garderSession(restoId, data?.id ?? null);
       return data?.id ?? null;
     } catch {
       return undefined;
@@ -1303,21 +1304,33 @@ const Caisse = () => {
       if (openSessionId === undefined) return; // base injoignable : on réessaiera
       if (openSessionId !== currentSessionId) setCurrentSessionId(openSessionId);
 
-      if (!background) customToast(`Sync de ${offlineOrders.length} ticket(s) local...`, "success");
+      if (!background) customToast(`Envoi de ${offlineOrders.length} ticket${offlineOrders.length > 1 ? 's' : ''}`, "success");
+
+      // Appareil relié depuis à un autre restaurant : la vente va dans la caisse du sien, jamais dans celle-ci
+      const restoCourant = String(posRestoId || getActiveRestaurantId() || '');
+      const sessionsAilleurs = new Map<string, string | null | undefined>();
 
       for (const order of offlineOrders) {
         const { offline_id, is_update, target_id, order_number, ...supabasePayload } = order;
 
-        if (supabasePayload.session_id !== openSessionId) {
-          if (!openSessionId) {
+        const restoTicket = String(supabasePayload.restaurant_id || restoCourant);
+        let sessionTicket: string | null | undefined = openSessionId;
+        if (restoTicket !== restoCourant) {
+          if (!sessionsAilleurs.has(restoTicket)) sessionsAilleurs.set(restoTicket, await fetchOpenSessionId(restoTicket));
+          sessionTicket = sessionsAilleurs.get(restoTicket);
+        }
+
+        if (supabasePayload.session_id !== sessionTicket) {
+          if (!sessionTicket) {
             // Aucune session ouverte : on garde le ticket en local jusqu'à la prochaine ouverture
             failedCount++;
             continue;
           }
           // Session d'origine clôturée : rattachement à la session ouverte (comptée dans le prochain Z)
-          supabasePayload.session_id = openSessionId;
+          supabasePayload.session_id = sessionTicket;
         }
-        if (supabasePayload.payment_method) {
+        // Pas encore payée : « CB à la livraison » reste tel quel (lu par l'appli livreur)
+        if (supabasePayload.payment_method && supabasePayload.is_paid) {
           supabasePayload.payment_method = normalizeCaissePaymentMethod(supabasePayload.payment_method);
         }
 
@@ -1472,7 +1485,7 @@ const Caisse = () => {
 
         customToast(user.isStandard ? "Caisse déverrouillée" : `Bonjour ${user.name}`, "success", { duration: 800 });
       } else {
-        customToast(serverError || "Code incorrect", "error");
+        customToast(serverError || "Code incorrect", "error", { duration: serverError ? 5000 : 1500 });
         setTimeout(() => setPinCode(""), 300);
       }
     })();
@@ -1695,6 +1708,15 @@ const Caisse = () => {
     setIsDeliveryModalOpen(false);
   };
 
+  // Commande rouverte : commentaire d'origine, pour qu'un commentaire effacé ne revienne pas
+  const loadedCommentRef = useRef('');
+  const commentToSave = (client: any): string | null => {
+    const saisi = ticketCommentRef.current.trim();
+    if (saisi) return saisi;
+    const duClient = client?.comment || client?.notes || null;
+    return loadedOrderId && duClient && String(duClient) === loadedCommentRef.current ? null : duClient;
+  };
+
   const ticketSignature = (lines: any[]) =>
     (lines || []).filter(Boolean).map((l: any) => [
       orderItemName(l),
@@ -1706,7 +1728,9 @@ const Caisse = () => {
 
   /** Statut cuisine à enregistrer pour une commande rouverte : inchangée → statut actuel conservé. */
   const isLoadedUnchanged = () =>
-    loadedSignatureRef.current !== null && ticketSignature(cartState.items) === loadedSignatureRef.current;
+    loadedSignatureRef.current !== null
+    // Les deux calculées maintenant : l'ordre des options dépend de réglages chargés après l'ouverture
+    && ticketSignature(cartState.items) === ticketSignature(loadedLinesRef.current);
   const kitchenStatusForLoaded = (currentStatus?: string | null) =>
     // Comme la borne et l'appli : la cuisine reçoit la commande en « Nouvelle » (sonnerie, à accepter)
     isLoadedUnchanged() && currentStatus ? currentStatus : 'Nouvelle';
@@ -1776,7 +1800,13 @@ const Caisse = () => {
   };
 
   const handleLoadOrderIntoCart = (items: any[], orderId: string | number, loadedOrderType?: string, loadedClientInfo?: any, isFromCaisse: boolean = true) => {
+    // Des articles pas encore enregistrés seraient perdus (une commande rouverte sans changement ne perd rien)
+    if (cartState.items.filter(Boolean).length > 0 && String(loadedOrderId ?? '') !== String(orderId) && !(loadedOrderId && isLoadedUnchanged())) {
+      customToast("Terminez ou videz le ticket en cours d'abord", "error");
+      return;
+    }
     setLoadedOrderId(orderId);
+    loadedCommentRef.current = String(loadedClientInfo?.comment || loadedClientInfo?.notes || '');
     loadedOrderFromCaisseRef.current = isFromCaisse;
     loadedKitchenPrintedRef.current = false;
     loadedPrintRef.current = {
@@ -2435,7 +2465,7 @@ const Caisse = () => {
         customer_phone: effectiveClient?.phone || null,
         customer_address: effectiveClient?.address ? String(effectiveClient.address).trim() : null,
         customer_address_complement: getClientComplement(effectiveClient) || null,
-        comment: ticketCommentRef.current.trim() || effectiveClient?.comment || effectiveClient?.notes || null,
+        comment: commentToSave(effectiveClient),
         order_number: targetOrderNumber,
         session_id: sessionId 
       };
@@ -2517,8 +2547,8 @@ const Caisse = () => {
       try {
         if (loadedOrderId) {
           // Commande rouverte : elle doit être encore à encaisser (pas payée ailleurs, pas annulée)
-          const { data: current, error: currentErr } = await supabase
-            .from('orders').select(ORDER_STATE_COLUMNS).eq('id', loadedOrderId).maybeSingle();
+          const { data: current, error: currentErr } = await avecDelai(supabase
+            .from('orders').select(ORDER_STATE_COLUMNS).eq('id', loadedOrderId).maybeSingle(), delaiVente());
           if (currentErr) throw currentErr;
           // Déjà enregistrée avec ce même paiement carte (réponse perdue) : rien à refaire
           const alreadySaved = !!current && !!soloTxCodeRef.current && isSamePayment(current as any, orderPayload as any);
@@ -2542,7 +2572,7 @@ const Caisse = () => {
           };
 
           updateData.comment = orderPayload.comment;
-          loyaltyLinked = await attachLoyaltyToLoaded(updateData, loadedOrderId, activeRestoId);
+          loyaltyLinked = await avecDelai(attachLoyaltyToLoaded(updateData, loadedOrderId, activeRestoId), delaiVente());
           if (effectiveClient?.name) updateData.customer_name = effectiveClient.name;
           if (effectiveClient?.phone) updateData.customer_phone = effectiveClient.phone;
           if (effectiveClient?.address) {
@@ -2551,12 +2581,12 @@ const Caisse = () => {
           }
 
           if (!alreadySaved) {
-            const { data: done, error } = await supabase
+            const { data: done, error } = await avecDelai(supabase
               .from('orders')
               .update(updateData)
               .eq('id', loadedOrderId)
               .not('is_paid', 'is', true)
-              .select('id');
+              .select('id'), delaiVente());
             if (error) throw error;
             if (!done?.length) {
               // Payée sur un autre poste à l'instant
@@ -2567,17 +2597,17 @@ const Caisse = () => {
           savedOnline = true;
           clearCharge(paymentKey);
 
-          const { data: orderData } = await supabase.from('orders').select('order_number').eq('id', loadedOrderId).single();
+          const { data: orderData } = await avecDelai(supabase.from('orders').select('order_number').eq('id', loadedOrderId).single(), 6000).catch(() => ({ data: null as any }));
           if (orderData?.order_number) targetOrderNumber = orderData.order_number;
         } else {
           const { offline_id, is_update, target_id, order_number, ...insertPayload } = orderPayload;
-          loyaltyLinked = await attachLoyaltyClient(insertPayload, activeRestoId);
+          loyaltyLinked = await avecDelai(attachLoyaltyClient(insertPayload, activeRestoId), delaiVente());
 
-          const { data: insertedOrder, error } = await supabase
+          const { data: insertedOrder, error } = await avecDelai(supabase
             .from('orders')
             .insert([insertPayload])
             .select('id, order_number')
-            .single();
+            .single(), delaiVente());
 
           if (error) throw error;
           savedOnline = true;
@@ -2588,7 +2618,8 @@ const Caisse = () => {
           }
         }
 
-        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment, loyaltyLinked);
+        await avecDelai(debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment, loyaltyLinked), 10000)
+          .catch(() => customToast("Points fidélité à vérifier", "error"));
         customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine` : `Encaissé ${recordedTotal.toFixed(2)}€${discount ? ` (remise -${discountAmount.toFixed(2)}€)` : ''}`, "success");
         if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
 
@@ -2603,7 +2634,7 @@ const Caisse = () => {
         // Commande rouverte (appli, borne) : tickets déjà sortis ? Réservation en une opération,
         // comme le suivi de commande : jamais imprimés deux fois, ni par l'impression automatique
         const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current
-          && (await claimTickets(loadedOrderId)) === 'taken';
+          && (await avecDelai(claimTickets(loadedOrderId), 6000).catch(() => 'error')) === 'taken';
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
         if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount))) {
           receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
@@ -2633,6 +2664,7 @@ const Caisse = () => {
         // copie locale, elle serait renvoyée à la synchro et la vente compterait deux fois.
         if (savedOnline) {
           console.error("Erreur après l'enregistrement de la commande :", e);
+          customToast("Commande enregistrée : vérifiez que les tickets sont sortis", "error");
           clearCart();
           setLoadedOrderId(null);
           setDeliveryFee(0);
@@ -2644,7 +2676,7 @@ const Caisse = () => {
         }
         // Refus explicite de Supabase (contrainte, trigger, droits…) : inutile de stocker en local,
         // la synchro échouerait à l'identique. On affiche la vraie raison et on garde le panier.
-        if (isDbRejection(e)) {
+        if (estRefusDefinitif(e)) {
           console.error("Supabase a refusé l'enregistrement :", describeDbError(e));
           customToast(`Refusé par la base : ${e?.message || e?.code}`, "error");
           return;
@@ -2652,14 +2684,17 @@ const Caisse = () => {
         console.error("Crash réseau inattendu, bascule de secours locale :", describeDbError(e));
         if ((window as any).electronAPI?.saveOfflineOrder) {
           orderPayload.order_number = targetOrderNumber;
-          const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          const saved = await (window as any).electronAPI.saveOfflineOrder(avecAlerteFidelite(orderPayload));
           if (saved?.success === false) {
             customToast("Vente NON enregistrée : réessayez", "error");
             return;
           }
           clearCharge(paymentKey);
-          customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine (local)` : `Encaissé (Local de secours) ${recordedTotal.toFixed(2)}€`, "success");
+          customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine (hors-ligne)` : `Encaissé (Hors-ligne) ${recordedTotal.toFixed(2)}€`, "success");
           if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
+
+          // Comme une vente normale : sans tiroir ouvert, impossible de rendre la monnaie
+          if (!isOffered && (/esp[eè]ces|cash/i.test(cleanPaymentMethod) || cashAmount > 0)) openCashDrawer(true);
           
           // Hors ligne : on se fie à ce qu'on savait en ouvrant la commande
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
@@ -2687,7 +2722,7 @@ const Caisse = () => {
           setOrderType(getDefaultOrderType());
           setIsPaymentModalOpen(false);
         } else {
-          customToast("Erreur d'enregistrement BDD", "error");
+          customToast("Enregistrement impossible : réessayez", "error");
         }
       }
     } finally {
@@ -2769,7 +2804,7 @@ const Caisse = () => {
         customer_phone: effectiveClient?.phone || null,
         customer_address: effectiveClient?.address ? String(effectiveClient.address).trim() : null,
         customer_address_complement: getClientComplement(effectiveClient) || null,
-        comment: ticketCommentRef.current.trim() || effectiveClient?.comment || effectiveClient?.notes || null,
+        comment: commentToSave(effectiveClient),
         order_number: targetOrderNumber,
         session_id: sessionId 
       };
@@ -2829,8 +2864,8 @@ const Caisse = () => {
       try {
         if (loadedOrderId) {
           // Commande rouverte : jamais repasser « non payée » une commande encaissée ou annulée ailleurs
-          const { data: current, error: currentErr } = await supabase
-            .from('orders').select('is_paid, payment_status, status').eq('id', loadedOrderId).maybeSingle();
+          const { data: current, error: currentErr } = await avecDelai(supabase
+            .from('orders').select('is_paid, payment_status, status').eq('id', loadedOrderId).maybeSingle(), delaiVente());
           if (currentErr) throw currentErr;
           if (!current || current.is_paid || current.payment_status === 'paid' || current.status === 'Annulée') {
             customToast(
@@ -2855,7 +2890,7 @@ const Caisse = () => {
           };
 
           updateData.comment = orderPayload.comment;
-          loyaltyLinked = await attachLoyaltyToLoaded(updateData, loadedOrderId, activeRestoId);
+          loyaltyLinked = await avecDelai(attachLoyaltyToLoaded(updateData, loadedOrderId, activeRestoId), delaiVente());
           if (effectiveClient?.name) updateData.customer_name = effectiveClient.name;
           if (effectiveClient?.phone) updateData.customer_phone = effectiveClient.phone;
           if (effectiveClient?.address) {
@@ -2863,24 +2898,32 @@ const Caisse = () => {
             updateData.customer_address_complement = getClientComplement(effectiveClient) || null;
           }
 
-          const { error } = await supabase
+          const { data: done, error } = await avecDelai(supabase
             .from('orders')
             .update(updateData)
-            .eq('id', loadedOrderId);
+            .eq('id', loadedOrderId)
+            .not('is_paid', 'is', true)
+            .or('status.is.null,status.neq.Annulée')
+            .select('id'), delaiVente());
           if (error) throw error;
+          if (!done?.length) {
+            // Encaissée ou annulée sur un autre poste à l'instant : surtout pas repassée « non payée »
+            customToast("Commande encaissée ou annulée ailleurs : rien n'a été modifié", "error");
+            return;
+          }
           savedOnline = true;
 
-          const { data: orderData } = await supabase.from('orders').select('order_number').eq('id', loadedOrderId).single();
+          const { data: orderData } = await avecDelai(supabase.from('orders').select('order_number').eq('id', loadedOrderId).single(), 6000).catch(() => ({ data: null as any }));
           if (orderData?.order_number) targetOrderNumber = orderData.order_number;
         } else {
           const { offline_id, is_update, target_id, order_number, ...insertPayload } = orderPayload;
-          loyaltyLinked = await attachLoyaltyClient(insertPayload, activeRestoId);
+          loyaltyLinked = await avecDelai(attachLoyaltyClient(insertPayload, activeRestoId), delaiVente());
 
-          const { data: insertedOrder, error } = await supabase
+          const { data: insertedOrder, error } = await avecDelai(supabase
             .from('orders')
             .insert([insertPayload])
             .select('id, order_number')
-            .single();
+            .single(), delaiVente());
 
           if (error) throw error;
           savedOnline = true;
@@ -2890,7 +2933,8 @@ const Caisse = () => {
           }
         }
 
-        await debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment, loyaltyLinked);
+        await avecDelai(debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment, loyaltyLinked), 10000)
+          .catch(() => customToast("Points fidélité à vérifier", "error"));
         customToast(
           deliveryPay
             ? `Livraison envoyée : ${deliveryPay.method} à encaisser par le livreur (${finalTotal.toFixed(2)}€)`
@@ -2911,6 +2955,7 @@ const Caisse = () => {
         // Déjà enregistrée : pas de copie locale (elle serait renvoyée une 2e fois à la synchro)
         if (savedOnline) {
           console.error("Erreur après l'enregistrement de la commande :", e);
+          customToast("Commande enregistrée : vérifiez que les tickets sont sortis", "error");
           clearCart();
           setLoadedOrderId(null);
           setDeliveryFee(0);
@@ -2921,7 +2966,7 @@ const Caisse = () => {
         }
         // Refus explicite de Supabase (contrainte, trigger, droits…) : inutile de stocker en local,
         // la synchro échouerait à l'identique. On affiche la vraie raison et on garde le panier.
-        if (isDbRejection(e)) {
+        if (estRefusDefinitif(e)) {
           console.error("Supabase a refusé l'enregistrement :", describeDbError(e));
           customToast(`Refusé par la base : ${e?.message || e?.code}`, "error");
           return;
@@ -2929,12 +2974,12 @@ const Caisse = () => {
         console.error("Crash réseau inattendu, bascule de secours locale :", describeDbError(e));
         if ((window as any).electronAPI?.saveOfflineOrder) {
           orderPayload.order_number = targetOrderNumber;
-          const saved = await (window as any).electronAPI.saveOfflineOrder(orderPayload);
+          const saved = await (window as any).electronAPI.saveOfflineOrder(avecAlerteFidelite(orderPayload));
           if (saved?.success === false) {
             customToast("Commande NON enregistrée : réessayez", "error");
             return;
           }
-          customToast(`En attente (Sauvegardé localement) ${finalTotal.toFixed(2)}€`, "success");
+          customToast(`En attente (Hors-ligne) ${finalTotal.toFixed(2)}€`, "success");
           printPendingTickets();
 
           clearCart();
@@ -2944,7 +2989,7 @@ const Caisse = () => {
           clientInfoRef.current = null;
           setOrderType(getDefaultOrderType());
         } else {
-          customToast("Erreur d'enregistrement BDD", "error");
+          customToast("Enregistrement impossible : réessayez", "error");
         }
       }
     } finally {
@@ -3570,7 +3615,8 @@ const Caisse = () => {
             setIsVariantsModalOpen(false); 
 
             try {
-              const hasOptions = await checkHasCustomization(baseProductId);
+              const snap = getOptionsSnapshot((selectedProductForVariants as any).restaurant_id || getActiveRestaurantId());
+              const hasOptions = snap ? snapshotHasCustomization(snap, baseProductId) : await checkHasCustomization(baseProductId);
               if (hasOptions) {
                 setSelectedProduct(variantProduct); 
                 setInitialSelections(null);

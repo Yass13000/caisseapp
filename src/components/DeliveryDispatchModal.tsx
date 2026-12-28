@@ -1170,18 +1170,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       return;
     }
     if (fin.unpaid.length > 0) {
-      // Des commandes vont être encaissées : même droit que l'encaissement depuis le suivi
-      if (!(await requirePermission('encaisser'))) return;
       const sessionId = await findOpenSessionId();
       cachedOpenSessionRef.current = sessionId;
-      // Jamais d'encaissement sans session ouverte : la vente garderait une session déjà clôturée (dans aucun Z)
-      if (!sessionId) {
-        const msg = sessionId === undefined ? 'Connexion impossible, réessayez' : 'Ouvrez la caisse pour encaisser';
+      // Lecture ratée : on ne sait pas si la caisse est ouverte, rien n'est encaissé
+      if (sessionId === undefined) {
+        const msg = 'Connexion impossible, réessayez';
         setSettleError(msg);
         toast.error(msg, { duration: 6000 });
         return;
       }
-      setConfirmNoOpenSession(false);
+      setConfirmNoOpenSession(!sessionId);
     } else {
       cachedOpenSessionRef.current = undefined;
       setConfirmNoOpenSession(false);
@@ -1226,13 +1224,13 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     };
 
     try {
-      // 1. Les commandes non payées passent en payées, toujours dans la session de caisse ouverte
-      //    (relue à l'instant : jamais de paiement rattaché à une session déjà clôturée)
+      // 1. Les commandes non payées passent en payées (rattachées à la session ouverte, relue à l'instant,
+      //    sinon encaissées hors session ouverte pour ne pas bloquer une clôture après minuit/Z)
       if (fin.unpaid.length > 0) {
         const sessionId = await findOpenSessionId();
         cachedOpenSessionRef.current = undefined;
-        if (!sessionId) {
-          const stop: any = new Error(sessionId === undefined ? 'Connexion impossible, réessayez' : 'Ouvrez la caisse pour encaisser');
+        if (sessionId === undefined) {
+          const stop: any = new Error('Connexion impossible, réessayez');
           stop.plain = true;
           throw stop;
         }
@@ -1244,7 +1242,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             payment_method: isCash ? 'Espèces' : 'Carte bancaire',
             cash_amount: isCash ? orderTotal(o) : 0,
           };
-          payPatch.session_id = sessionId;
+          if (sessionId) payPatch.session_id = sessionId;
           const { data: paidRows, error } = await supabase
             .from('orders')
             .update(payPatch)

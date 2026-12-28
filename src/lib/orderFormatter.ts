@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { supabase } from '@/lib/supabaseClient';
 import { ORDER_TYPE_ID } from './orderTypes';
-import { resolveBaseUnitPrice } from './loadedOrderPricing';
+import { resolveBaseUnitPrice, tillLineTotal } from './loadedOrderPricing';
 
 export interface FormattedOptionItem {
   id?: string | number;
@@ -188,11 +188,12 @@ const buildOptionGroupMapping = async (
 
     // 🟢 RÉCUPÉRATION DU VRAI NAME_KDS DIRECTEMENT DANS LA TABLE OPTIONS DE SUPABASE
     if (cleanOptionIds.length > 0) {
-      const { data: dbOptions } = await supabase
+      const { data: dbOptions, error: err_dbOptions } = await supabase
         .from('options')
         .select('id, name, name_kds')
         .in('id', cleanOptionIds);
 
+      if (err_dbOptions) failed = true;
       if (dbOptions) {
         dbOptions.forEach(opt => {
           if (opt.name_kds && String(opt.name_kds).trim() !== '') {
@@ -204,11 +205,12 @@ const buildOptionGroupMapping = async (
 
     // A. Récupération par ID de groupe explicite
     if (explicitGroupIds.size > 0) {
-      const { data: groupData } = await supabase
+      const { data: groupData, error: err_groupData } = await supabase
         .from('option_groups')
         .select('id, name, hide_if_solo, show_on_kds, sort_kds, is_menu')
         .in('id', Array.from(explicitGroupIds));
 
+      if (err_groupData) failed = true;
       if (groupData) {
         groupData.forEach((grp: any) => {
           const meta: GroupMeta = {
@@ -231,20 +233,22 @@ const buildOptionGroupMapping = async (
 
     // B. Récupération via option_group_links
     if (cleanOptionIds.length > 0) {
-      const { data: linksData } = await supabase
+      const { data: linksData, error: err_linksData } = await supabase
         .from('option_group_links')
         .select('option_id, group_id')
         .in('option_id', cleanOptionIds);
 
+      if (err_linksData) failed = true;
       if (linksData && linksData.length > 0) {
         const groupIds = Array.from(new Set(linksData.map(l => l.group_id).filter(Boolean)));
         
         if (groupIds.length > 0) {
-          const { data: groupsData } = await supabase
+          const { data: groupsData, error: err_groupsData } = await supabase
             .from('option_groups')
             .select('id, name, hide_if_solo, show_on_kds, sort_kds, is_menu')
             .in('id', groupIds);
 
+          if (err_groupsData) failed = true;
           if (groupsData) {
             const groupMetaMap: Record<string | number, GroupMeta> = {};
             groupsData.forEach(g => {
@@ -282,12 +286,13 @@ const buildOptionGroupMapping = async (
     if (dynamicProductIds.size > 0) {
       const dynProductArray = Array.from(dynamicProductIds);
 
-      const { data: dynProductsData } = await supabase
+      const { data: dynProductsData, error: err_dynProductsData } = await supabase
         .from('product')
         .select('id, category, subcategory_id, name_kds')
         .in('id', dynProductArray);
 
       const dynProdCategoryMap: Record<string, { category?: string; subcategory_id?: number }> = {};
+      if (err_dynProductsData) failed = true;
       if (dynProductsData) {
         dynProductsData.forEach(p => {
           if (p.id) {
@@ -311,8 +316,9 @@ const buildOptionGroupMapping = async (
         dynQuery = dynQuery.or(`restaurant_id.eq.${activeRestoId},restaurant_id.is.null`);
       }
 
-      const { data: dynGroups } = await dynQuery;
+      const { data: dynGroups, error: err_dynGroups } = await dynQuery;
 
+      if (err_dynGroups) failed = true;
       if (dynGroups) {
         dynGroups.forEach((grp: any) => {
           const groupMeta: GroupMeta = {
@@ -965,11 +971,18 @@ export const buildReceiptPayloadFromOrder = async (
 
   if (targetRestoId) {
     try {
-      const { data: restoData } = await supabase
+      const { data: lu, error: luErr } = await supabase
         .from('restaurants')
         .select('name, restaurant_name, address, phone, tva, logo_url')
         .eq('id', targetRestoId)
         .maybeSingle();
+      // Sans réseau : dernières informations connues, pas « VOTRE RESTAURANT »
+      const cleResto = `ticket_resto_${targetRestoId}`;
+      let restoData: any = lu;
+      try {
+        if (lu) localStorage.setItem(cleResto, JSON.stringify(lu));
+        else if (luErr) restoData = JSON.parse(localStorage.getItem(cleResto) || 'null');
+      } catch { /* copie facultative */ }
 
       if (restoData) {
         restoInfo = {
@@ -997,6 +1010,16 @@ export const buildReceiptPayloadFromOrder = async (
 
   // 🟢 Fix : concaténation propre sans saut de ligne accidentel ni résidu de git diff
   const finalOrderType = prefixOrderType ? `${prefixOrderType} - ${rawTypeLabel}` : rawTypeLabel;
+
+  // Remise de la caisse : même ligne qu'à l'encaissement, si c'est bien elle qui explique l'écart avec le total
+  const remise = Number(order.discount_amount) || 0;
+  const totalPaye = Number(order.total_price || order.total || 0);
+  if (remise > 0 && totalPaye > 0) {
+    const lignes = rawItems.reduce((t, l) => t + (Number(tillLineTotal(l, optionGroupMapping)) || 0), 0);
+    if (Math.abs(lignes + Number(order.delivery_fee || 0) - remise - totalPaye) < 0.02) {
+      rawItems = [...rawItems, { name: `REMISE ${order.coupon_title || ''}`.trim(), quantity: 1, price: -remise, isSolo: false }];
+    }
+  }
 
   const payload: any = buildClientReceiptPayload({
     restaurantId: targetRestoId,

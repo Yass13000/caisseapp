@@ -169,20 +169,6 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     });
   };
 
-  // Encaissement sans fenêtre de confirmation : le premier appui arme le bouton (4 s), le second encaisse
-  const [armedPay, setArmedPay] = useState<string | null>(null);
-  const armedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (armedTimerRef.current) clearTimeout(armedTimerRef.current); }, []);
-  /** true = second appui sur le même bouton : on encaisse */
-  const confirmTap = (key: string): boolean => {
-    if (armedTimerRef.current) clearTimeout(armedTimerRef.current);
-    if (armedPay === key) { setArmedPay(null); return true; }
-    setArmedPay(key);
-    armedTimerRef.current = setTimeout(() => setArmedPay(null), 4000);
-    return false;
-  };
-  const armedLabel = (order: any) => `Confirmer ${(Number(order?.total_price) || 0).toFixed(2)} €`;
-
   // TPE SumUp Solo : même fonctionnement que l'encaissement de la caisse.
   // Sans TPE Solo réglé sur cette caisse, rien ne change (validation directe comme avant).
   const [soloPayment, setSoloPayment] = useState<null | {
@@ -633,8 +619,6 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   /** Livraison réglée au retour du livreur : rien ne part sur le TPE (la carte a été passée sur celui du livreur) */
   const handleSettleDelivery = async (e: React.MouseEvent, order: any, method: 'CB' | 'Espèces') => {
     e.stopPropagation();
-    // Un appui marquait la livraison payée : second appui demandé
-    if (!confirmTap(`${order.id}:${method}`)) return;
     if (!(await requirePermission('encaisser'))) return;
     const lockKey = String(order.id);
     if (payingOrderIdsRef.current.has(lockKey)) return;
@@ -680,12 +664,6 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
   const handleQuickPay = async (e: React.MouseEvent, order: any) => {
     e.stopPropagation();
-    // Sans TPE relié, « CB » enregistre tout de suite « payée par carte » : second appui demandé.
-    // Avec un TPE, sa fenêtre (montant, annulation possible) sert déjà de confirmation.
-    const viaTpe = String(order?.order_type_id || '') !== ORDER_TYPE_ID.LIVRAISON
-      && cardCentsFor('Carte bancaire', order.total_price) > 0
-      && isSoloEnabled() && Boolean(getSelectedReader());
-    if (!viaTpe && !confirmTap(`${order.id}:card`)) return;
     if (!(await requirePermission('encaisser'))) return;
     const lockKey = String(order.id);
     if (payingOrderIdsRef.current.has(lockKey)) return;
@@ -1163,8 +1141,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                             {view === 'livraisons' ? (() => {
                               const planned = plannedDeliveryPay(order);
                               const mk = (m: 'CB' | 'Espèces') => {
-                                const armed = armedPay === `${order.id}:${m}`;
-                                const main = armed || (planned ? planned === m : true);
+                                const main = planned ? planned === m : true;
                                 return (
                                   <button
                                     key={m}
@@ -1175,7 +1152,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                       : 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
                                   >
                                     {m === 'CB' ? <CreditCard size={16} /> : <Banknote size={16} />}
-                                    {armed ? armedLabel(order) : main ? `Payée ${m === 'CB' ? 'CB' : 'espèces'}` : (m === 'CB' ? 'CB' : 'Esp.')}
+                                    {main ? `Payée ${m === 'CB' ? 'CB' : 'espèces'}` : (m === 'CB' ? 'CB' : 'Esp.')}
                                   </button>
                                 );
                               };
@@ -1190,8 +1167,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                   </button>
                                 );
                                 const card = (
-                                  <button key="card" onClick={(e) => handleQuickPay(e, order)} className={`h-11 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'Espèces' && armedPay !== `${order.id}:card` ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-[#04B855] text-white hover:bg-[#039d48]'}`} title="Payer directement par CB">
-                                    <CreditCard size={16} /> {armedPay === `${order.id}:card` ? armedLabel(order) : 'CB'}
+                                  <button key="card" onClick={(e) => handleQuickPay(e, order)} className={`h-11 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'Espèces' ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-[#04B855] text-white hover:bg-[#039d48]'}`} title="Payer directement par CB">
+                                    <CreditCard size={16} /> CB
                                   </button>
                                 );
                                 return planned === 'CB' ? [card, cash] : [cash, card];
