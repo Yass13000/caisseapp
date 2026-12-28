@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
 import {
-  X, Printer, Lock, Banknote, CreditCard, RotateCcw, Ticket, Wallet, User, Monitor, PenLine, Truck
+  X, Printer, Lock, Banknote, CreditCard, RotateCcw, Ticket, Wallet, User, Monitor, PenLine, Truck, Clock
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
@@ -13,6 +13,7 @@ import { staffSessionFields, logAction } from '@/lib/staff';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { LectureRatee, lectureRateeMot } from '@/components/LectureRatee';
 import { dropSyncConflict, listSyncConflicts, type SyncConflict } from '@/lib/orderGuards';
+import { rattacherVentesCaisseFermee } from '@/lib/ventesHorsCaisse';
 import { StudioCard, StudioRow, StudioSectionTitle, StudioButton, StudioChip, StudioStatus, StudioNote } from '@/components/ui/studio';
 
 // Supabase rend 1000 lignes au plus par lecture : on lit page par page pour ne jamais tronquer un Z
@@ -112,10 +113,13 @@ const CashSessionModal = ({
         return;
       }
 
+      // Ventes payées caisse fermée : rattachées à l'ouverture ; ici, rattrapage si internet avait coupé
+      if (!session.closed_at) await rattacherVentesCaisseFermee(activeRestoId, sessionId);
+
       // C. Commandes payées rattachées à la session (exclusion des annulées)
       const { data: orders, error: ordersErr } = await fetchAllRows(() => supabase
         .from('orders')
-        .select('total_price, payment_method, cash_amount, order_origin')
+        .select('total_price, payment_method, cash_amount, order_origin, created_at')
         .eq('session_id', sessionId)
         .eq('is_paid', true)
         .neq('status', 'Annulée'));
@@ -180,9 +184,17 @@ const CashSessionModal = ({
       // Moyen de paiement non reconnu : compté en espèces (règle inchangée), mais signalé à l'écran
       let unknownPayCount = 0;
       let unknownPayTotal = 0;
+      // Prises avant l'ouverture (borne, appli, livraison, vente hors ligne) : déjà dans les totaux, montrées à part
+      let earlyCount = 0;
+      let earlyTotal = 0;
+      const openedMs = Date.parse(session.opened_at);
 
       (orders || []).forEach(o => {
         const amount = round2(o.total_price || 0);
+        if (Date.parse(o.created_at) < openedMs) {
+          earlyCount += 1;
+          earlyTotal = round2(earlyTotal + amount);
+        }
         totalSales = round2(totalSales + amount);
 
         const method = String(o.payment_method || '')
@@ -254,6 +266,8 @@ const CashSessionModal = ({
         unpaidOrders,
         unknownPayCount,
         unknownPayTotal,
+        earlyCount,
+        earlyTotal,
         openingFloat: openingFloatVal,
         expectedCash: expectedCashVal,
         staffBreakdown,
@@ -375,6 +389,10 @@ const CashSessionModal = ({
 
       toast.success("Caisse ouverte avec succès !");
       logAction('ouverture_caisse', { sessionId: data.id, details: { fond: floatAmount } });
+      // Sans attendre : l'ouverture ne dépend jamais de ce rattachement (rejoué avant le Z)
+      void rattacherVentesCaisseFermee(activeRestoId, data.id).then((n) => {
+        if (n) toast.info(`${n} vente${n > 1 ? 's' : ''} d'avant ouverture ajoutée${n > 1 ? 's' : ''}`);
+      });
       onSessionOpened(data.id);
       onClose(true);
     } catch (e) {
@@ -685,6 +703,13 @@ const CashSessionModal = ({
                       ))}
                       {sessionReport.totalTicketResto > 0 && (
                         <StudioRow label={<IconLabel icon={Ticket}>Titres resto</IconLabel>} value={eur(sessionReport.totalTicketResto)} />
+                      )}
+                      {sessionReport.earlyCount > 0 && (
+                        <StudioRow
+                          label={<IconLabel icon={Clock}>Dont avant ouverture</IconLabel>}
+                          trailing={<span className="text-[13px] font-medium tabular-nums" style={{ color: 'var(--st-text-3)' }}>{sessionReport.earlyCount}</span>}
+                          value={eur(sessionReport.earlyTotal)}
+                        />
                       )}
                       <StudioRow label={<IconLabel icon={Wallet}>Fond de caisse</IconLabel>} value={eur(sessionReport.openingFloat)} />
                     </StudioCard>

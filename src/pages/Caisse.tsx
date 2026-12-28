@@ -54,6 +54,7 @@ import { CART_KEY, chargeKey, chargeLabel, clearCharge, getCharge, resolvePendin
 import { imprimerTicket } from '@/lib/ticketsRates';
 import { DELAI_ENREGISTREMENT_MS, avecDelai, estRefusDefinitif } from '@/lib/erreursBase';
 import { ORDER_STATE_COLUMNS, decideOfflineUpdate, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
+import { heureVenteHorsLigne } from '@/lib/ventesHorsCaisse';
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 import CashSessionModal from '@/components/CashSessionModal';
@@ -1387,9 +1388,11 @@ const Caisse = () => {
           } else if (existing && existing.length > 0) {
             error = null;
           } else {
+            // Heure de la vente, pas celle du retour d'internet
+            const vendueA = (supabasePayload as any).created_at || heureVenteHorsLigne(offline_id);
             const { error: err } = await supabase
               .from('orders')
-              .insert([supabasePayload]);
+              .insert([vendueA ? { ...supabasePayload, created_at: vendueA } : supabasePayload]);
             error = err;
           }
         }

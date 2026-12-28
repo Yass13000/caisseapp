@@ -1225,7 +1225,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
     try {
       // 1. Les commandes non payées passent en payées (rattachées à la session ouverte, relue à l'instant,
-      //    sinon encaissées hors session ouverte pour ne pas bloquer une clôture après minuit/Z)
+      //    sinon sans session : comptées dans le Z de la prochaine ouverture)
       if (fin.unpaid.length > 0) {
         const sessionId = await findOpenSessionId();
         cachedOpenSessionRef.current = undefined;
@@ -1242,7 +1242,8 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             payment_method: isCash ? 'Espèces' : 'Carte bancaire',
             cash_amount: isCash ? orderTotal(o) : 0,
           };
-          if (sessionId) payPatch.session_id = sessionId;
+          // Caisse fermée : sans session, la vente entre dans le Z de la prochaine ouverture
+          payPatch.session_id = sessionId || null;
           const { data: paidRows, error } = await supabase
             .from('orders')
             .update(payPatch)
@@ -2280,7 +2281,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                 </p>
                 {confirmNoOpenSession && cFin.unpaid.length > 0 && (
                   <div className="p-2.5 bg-amber-500/15 border border-amber-500/60 text-amber-200 text-xs font-bold leading-snug">
-                    Aucune session de caisse ouverte : les {cFin.unpaid.length} commande(s) non payée(s) seront encaissées hors Z ouvert (clôture après minuit).
+                    Caisse fermée : {cFin.unpaid.length} commande(s) comptée(s) à la prochaine ouverture
                   </div>
                 )}
                 <div className="grid grid-cols-2 gap-2">
