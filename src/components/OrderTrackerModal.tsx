@@ -366,15 +366,16 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
           .neq('status', 'Annulée')
           .gte('created_at', startOfDay)
           .lte('created_at', endOfDay));
-        if (!partnerErr && partnerData?.length) {
-          const asc = sortOrderRef.current === 'asc';
-          const merged = [...(data || []), ...partnerData].sort((a: any, b: any) => {
+        const asc = sortOrderRef.current === 'asc';
+        setOrders(prev => {
+          // Lecture ratée (coupure) : on garde les commandes de l'autre restaurant déjà affichées
+          const autres = partnerErr ? prev.filter(o => isPartnerOrder(activeRestoId, o)) : (partnerData || []);
+          return [...(data || []), ...autres].sort((a: any, b: any) => {
             const d = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
             return asc ? d : -d;
           });
-          setOrders(merged);
-          return;
-        }
+        });
+        return;
       }
       setOrders(data || []);
     } catch (e) {
