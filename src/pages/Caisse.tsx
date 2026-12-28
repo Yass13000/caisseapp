@@ -56,8 +56,8 @@ import { imprimerTicket } from '@/lib/ticketsRates';
 import { DELAI_ENREGISTREMENT_MS, avecDelai, estRefusDefinitif } from '@/lib/erreursBase';
 import { ORDER_STATE_COLUMNS, decideOfflineUpdate, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
 import { heureVenteHorsLigne } from '@/lib/ventesHorsCaisse';
-import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
-import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
+import PaiementTerminal, { type PaiementTermine } from '@/components/PaiementTerminal';
+import { terminalActif, type Connecteur } from '@/lib/terminal';
 import CashSessionModal from '@/components/CashSessionModal';
 import { DeliveryModalCaisse } from '@/components/DeliveryModalCaisse';
 import { NumPadInput } from '@/components/NumPadInput';
@@ -926,11 +926,11 @@ const Caisse = () => {
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
-  // Paiement en cours sur un TPE SumUp Solo (null = aucun)
+  // Paiement en cours sur le terminal (null = aucun)
   const [soloPayment, setSoloPayment] = useState<null | {
-    reader: { id: string; name: string };
+    terminal: Connecteur;
     amountCents: number;
-    resolve: (outcome: SoloPaymentOutcome) => void;
+    resolve: (outcome: PaiementTermine) => void;
   }>(null);
   const soloBusyRef = useRef(false);
   const soloTxCodeRef = useRef<string | null>(null); // code SumUp du paiement en cours d'enregistrement
@@ -1988,12 +1988,12 @@ const Caisse = () => {
       // 2. Écart à payer par carte sur le TPE Solo (une seule fois, même si l'enregistrement échoue)
       let txCode = correctionCharged?.code || '';
       if (delta > 0 && diffMethod === 'card' && !correctionCharged) {
-        const reader = isSoloEnabled() ? getSelectedReader() : null;
-        if (reader) {
+        const terminal = terminalActif();
+        if (terminal) {
           if (soloBusyRef.current) return;
           soloBusyRef.current = true;
           try {
-            const outcome = await new Promise<SoloPaymentOutcome>((resolve) => setSoloPayment({ reader, amountCents: delta, resolve }));
+            const outcome = await new Promise<PaiementTermine>((resolve) => setSoloPayment({ terminal, amountCents: delta, resolve }));
             setSoloPayment(null);
             if (!outcome.ok) return; // refus / abandon : rien n'est enregistré
             txCode = outcome.code || 'TPE';
@@ -2340,9 +2340,9 @@ const Caisse = () => {
         return;
       }
     }
-    const reader = isSoloEnabled() ? getSelectedReader() : null;
+    const terminal = terminalActif();
     let cardCents = 0;
-    if (reader) {
+    if (terminal) {
       if (method === 'Carte bancaire') {
         cardCents = Math.max(0, Math.round((finalTotal - (discount?.amount || 0)) * 100));
       } else {
@@ -2351,7 +2351,7 @@ const Caisse = () => {
         if (part) cardCents = Math.round(parseFloat(part[1]) * 100);
       }
     }
-    if (!reader || cardCents <= 0) return finalizePayment(method, cashAmount, discount);
+    if (!terminal || cardCents <= 0) return finalizePayment(method, cashAmount, discount);
 
     // Mêmes garde-fous que l'enregistrement, AVANT de débiter la carte
     if (cartState.items.length === 0 || isSubmittingRef.current || isProcessing || soloBusyRef.current) return;
@@ -2386,8 +2386,8 @@ const Caisse = () => {
           return;
         }
       }
-      const outcome = await new Promise<SoloPaymentOutcome>((resolve) => {
-        setSoloPayment({ reader, amountCents: cardCents, resolve });
+      const outcome = await new Promise<PaiementTermine>((resolve) => {
+        setSoloPayment({ terminal, amountCents: cardCents, resolve });
       });
       setSoloPayment(null);
       if (!outcome.ok) return;
@@ -3539,8 +3539,8 @@ const Caisse = () => {
       )}
 
       {soloPayment && (
-        <SumUpSoloPayment
-          reader={soloPayment.reader}
+        <PaiementTerminal
+          terminal={soloPayment.terminal}
           amountCents={soloPayment.amountCents}
           description="Caisse"
           onDone={soloPayment.resolve}

@@ -34,8 +34,8 @@ import { requirePermission } from '@/components/PermissionGate';
 import { staffOrderFields, logAction } from '@/lib/staff';
 import { chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
 import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
-import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
-import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
+import PaiementTerminal, { type PaiementTermine } from '@/components/PaiementTerminal';
+import { terminalActif, type Connecteur } from '@/lib/terminal';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { LectureRatee } from '@/components/LectureRatee';
 import { StudioSheet, StudioCard, StudioRow, StudioButton } from '@/components/ui/studio';
@@ -134,9 +134,9 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   // TPE SumUp Solo : même fonctionnement que l'encaissement de la caisse.
   // Sans TPE Solo réglé sur cette caisse, rien ne change (validation directe comme avant).
   const [soloPayment, setSoloPayment] = useState<null | {
-    reader: { id: string; name: string };
+    terminal: Connecteur;
     amountCents: number;
-    resolve: (outcome: SoloPaymentOutcome) => void;
+    resolve: (outcome: PaiementTermine) => void;
   }>(null);
 
   /** Part CB d'un mode de paiement (« Carte bancaire » = tout, « Fractionné (CB: 12.50€ + …) » = la part CB) */
@@ -164,8 +164,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       if (choice === 'use') return { code: pending.code || '', method: pending.method, cashAmount: pending.cashAmount };
     }
     const cardCents = isDelivery ? 0 : cardCentsFor(method, order.total_price);
-    const reader = isSoloEnabled() ? getSelectedReader() : null;
-    if (!reader || cardCents <= 0) return plain;
+    const terminal = terminalActif();
+    if (!terminal || cardCents <= 0) return plain;
     // Jamais débiter une commande déjà encaissée ailleurs entre-temps
     const { data: current, error } = await supabase.from('orders').select('is_paid, payment_status, status').eq('id', order.id).maybeSingle();
     if (error) { toast.error("Vérification de la commande impossible : réessayez"); return null; }
@@ -174,13 +174,13 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       if (current?.is_paid || current?.payment_status === 'paid') setOrders(prev => prev.filter(o => o.id !== order.id));
       return null;
     }
-    const outcome = await new Promise<SoloPaymentOutcome>((resolve) => {
-      setSoloPayment({ reader, amountCents: cardCents, resolve });
+    const outcome = await new Promise<PaiementTermine>((resolve) => {
+      setSoloPayment({ terminal, amountCents: cardCents, resolve });
     });
     setSoloPayment(null);
     if (!outcome.ok) return null;
     // Carte validée à la main (résultat du TPE illisible) : pas de code de transaction, trace au journal
-    if (outcome.manual) logAction('validation_manuelle_tpe', { orderId: order.id, details: { montant: cardCents / 100, tpe: reader.name, numero: order.order_number || null } });
+    if (outcome.manual) logAction('validation_manuelle_tpe', { orderId: order.id, details: { montant: cardCents / 100, tpe: terminal.nom, numero: order.order_number || null } });
     setCharge(key, { cents: cardCents, totalCents: Math.round(Number(order.total_price || 0) * 100), method, cashAmount, code: outcome.code || null, at: Date.now() });
     return { ...plain, code: outcome.code || '' };
   };
@@ -1190,8 +1190,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         </AnimatePresence>
 
         {soloPayment && (
-          <SumUpSoloPayment
-            reader={soloPayment.reader}
+          <PaiementTerminal
+            terminal={soloPayment.terminal}
             amountCents={soloPayment.amountCents}
             description="Caisse"
             onDone={soloPayment.resolve}

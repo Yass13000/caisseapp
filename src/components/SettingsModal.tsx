@@ -17,7 +17,7 @@ import { pairedKiosks } from '@/lib/kioskRemote';
 import { can, isPinKnownLocally, loginStaffOnline, readStaffCache } from '@/lib/staff';
 import { getActiveRestaurantId } from '@/lib/supabaseClient';
 import { isBorneKitchenPrintEnabled, setBorneKitchenPrintEnabled } from '@/lib/borneKitchenPrint';
-import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
+import { terminalActif } from '@/lib/terminal';
 import {
   StudioPage, StudioCard, StudioRow, StudioTile, StudioButton, StudioSectionTitle, StudioSheet,
   StudioChoice, StudioKeypad, StudioInput, StudioNote, StudioSegmented, type StudioTone,
@@ -386,7 +386,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
 
   // --- États affichés sur l'accueil ---
   const masterVisible = readStaffCache(getActiveRestaurantId())?.masterCodeDisabled !== true;
-  const soloReader = (() => { try { return isSoloEnabled() ? getSelectedReader() : null; } catch { return null; } })();
+  const terminal = (() => { try { return terminalActif(); } catch { return null; } })();
   const displayOn = String(getSecureSetting('customer_display_enabled', 'true')) !== 'false';
 
   const sections: { id: string; title: string; status: string; tone: StudioTone }[] = [
@@ -396,7 +396,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
     { id: 'commandes', title: 'Commandes', status: labelOf(ORDER_TYPES, defaultOrderType), tone: 'idle' },
     { id: 'bornes', title: 'Bornes', status: (() => { const n = pairedKiosks(getActiveRestaurantId()).length; return n ? `${n} associée${n > 1 ? 's' : ''}` : 'Gestion à distance'; })(), tone: 'idle' },
     { id: 'ecran', title: 'Écran client', status: displayOn ? 'Activé' : 'Désactivé', tone: displayOn ? 'ok' : 'idle' },
-    { id: 'paiement', title: 'Paiement', status: soloReader ? (soloReader.name || 'Prêt') : 'Sans terminal', tone: soloReader ? 'ok' : 'idle' },
+    { id: 'paiement', title: 'Paiement', status: terminal ? (terminal.nom || 'Prêt') : 'Sans terminal', tone: terminal ? 'ok' : 'idle' },
     ...(can('profils') ? [{ id: 'utilisateurs', title: 'Utilisateurs', status: 'Profils et droits', tone: 'idle' as StudioTone }] : []),
     ...(masterVisible ? [{ id: 'code', title: "Code d'accès", status: '••••', tone: 'idle' as StudioTone }] : []),
     { id: 'maintenance', title: 'Maintenance', status: upd?.status === 'ready' ? 'Mise à jour prête' : 'Logiciel, association', tone: upd?.status === 'ready' ? 'warn' : 'idle' },
