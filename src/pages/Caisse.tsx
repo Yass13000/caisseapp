@@ -70,6 +70,7 @@ import { isCategoryOpen, categoryScheduleLabel, hasCategorySchedule } from '@/li
 import { TapToPayIcon, publicAsset } from '@/components/MaskIcon';
 import { refreshStaff, resolvePin, loginStaffOnline, setCurrentUser, useCurrentUser, getCurrentUser, staffOrderFields, logAction } from '@/lib/staff';
 import PermissionGate, { requirePermission } from '@/components/PermissionGate';
+import { AlerteCarteGate, demanderCarte } from '@/components/AlerteCarte';
 import { HelpCenter, HelpButton, openHelp } from '@/components/help/HelpCenter';
 
 export interface Product {
@@ -2314,6 +2315,10 @@ const Caisse = () => {
     return true;
   };
 
+  /** Commande ouverte dont la carte a pu être débitée sur la borne : la caissière tranche avant tout encaissement */
+  const carteTranchee = async () => !loadedOrderId || !!getCharge(chargeKey(loadedOrderId))
+    || (await demanderCarte({ comment: loadedCommentRef.current, total_price: dueTotal }, true)) === 'encaisser';
+
   const payWithTerminal = async (
     method: string,
     cashAmount: number = 0,
@@ -3415,7 +3420,7 @@ const Caisse = () => {
 
               <button 
                 disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current || correctionBusy} 
-                onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (dueTotal === 0 && reductionTicket) { if (!blockedByCharge()) finalizePayment('', 0); return; } if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else setIsPaymentModalOpen(true); }} 
+                onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (!(await carteTranchee())) return; if (dueTotal === 0 && reductionTicket) { if (!blockedByCharge()) finalizePayment('', 0); return; } if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else setIsPaymentModalOpen(true); }} 
                 className="flex-1 text-white font-black text-xl py-3 rounded-xl shadow-md active:scale-95 disabled:opacity-50 transition-transform uppercase tracking-wider cursor-pointer" 
                 style={{ backgroundColor: correctionActive ? '#111827' : themeColors.primary }}
               >
@@ -3486,7 +3491,7 @@ const Caisse = () => {
             {/* Paiement carte en un geste : tout le montant en « Carte bancaire » */}
             <button
               disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current}
-              onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else payWithTerminal('Carte bancaire', 0); }}
+              onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (!(await carteTranchee())) return; if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else payWithTerminal('Carte bancaire', 0); }}
               className="w-[56px] h-[56px] mx-auto flex items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm hover:bg-blue-700 active:scale-95 disabled:bg-gray-700/50 disabled:text-gray-500 disabled:cursor-not-allowed transition-all cursor-pointer"
               title="Paiement carte (montant total)"
               aria-label="Paiement carte"
@@ -3689,6 +3694,7 @@ const Caisse = () => {
 
       <React.Suspense fallback={null}>
       <PermissionGate />
+      <AlerteCarteGate />
       <HelpCenter />
       {isDashboardOpen && <OrdersDashboardModal onClose={() => setIsDashboardOpen(false)} />}
       {isOrderTrackerOpen && <OrderTrackerModal onClose={() => setIsOrderTrackerOpen(false)} onLoadOrder={handleLoadOrderIntoCart} />}

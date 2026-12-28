@@ -73,6 +73,13 @@ egal('relu : en cours', await relu({ tx: true }), 'en_cours');
 egal('relu : pas de trace, sans preuve', await relu({}), 'introuvable');
 egal('relu : coupure', await relu('coupe'), 'inconnu');
 
+// 4. Carte peut-être débitée sur la borne : note écrite par la borne (offlineOrderQueue.ts), lue par la caisse
+const { alerteCarte } = await import('../src/lib/alerteCarte');
+egal('note « à vérifier »', alerteCarte("[⚠️ CARTE À VÉRIFIER : 9,10 €, regardez le terminal avant d'encaisser — réf. V0MGXC]"), { type: 'verifier', centimes: 910, ref: 'V0MGXC' });
+egal('note « déjà payée », suivie de celle du client', alerteCarte('[⚠️ DÉJÀ PAYÉE PAR CARTE : 1234,50 €, ne pas encaisser — TX9] sans oignon'), { type: 'payee', centimes: 123450, ref: 'TX9' });
+egal('les deux notes : le débit certain gagne', alerteCarte("[⚠️ CARTE À VÉRIFIER : 9,10 €, regardez le terminal avant d'encaisser — réf. A1] [⚠️ DÉJÀ PAYÉE PAR CARTE : 9,10 €, ne pas encaisser — TX9]")?.type, 'payee');
+for (const n of [null, '', 'je paye par carte', 'carte à vérifier svp', '[⚠️ CARTE DÉBITÉE EN PLUS : 9,10 € à rembourser — TX9]']) egal(`pas d'alerte : ${n}`, alerteCarte(n), null);
+
 if (faux) { console.log(`${faux} faute(s) sur ${justes + faux}`); process.exit(1); }
 console.log(`✅ Terminaux : ${justes} essais justes`);
 process.exit(0);

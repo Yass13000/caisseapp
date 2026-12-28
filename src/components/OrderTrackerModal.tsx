@@ -36,6 +36,8 @@ import { chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, s
 import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
 import PaiementTerminal, { type PaiementTermine } from '@/components/PaiementTerminal';
 import { terminalActif, type Connecteur } from '@/lib/terminal';
+import { alerteCarte } from '@/lib/alerteCarte';
+import { demanderCarte } from '@/components/AlerteCarte';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { LectureRatee } from '@/components/LectureRatee';
 import { StudioSheet, StudioCard, StudioRow, StudioButton } from '@/components/ui/studio';
@@ -625,9 +627,18 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     }
   };
 
+  /** Carte peut-être déjà débitée sur la borne : la caissière tranche. Carte déjà passée ici : cette question-là d'abord, comme avant */
+  const choixCarte = (order: any) => getCharge(chargeKey(order.id)) ? Promise.resolve('encaisser' as const) : demanderCarte(order);
+
   const handleQuickPay = async (e: React.MouseEvent, order: any) => {
     e.stopPropagation();
     if (!(await requirePermission('encaisser'))) return;
+    const choix = await choixCarte(order);
+    if (choix) await payerParCarte(order, choix === 'payee');
+  };
+
+  /** dejaPayee : débitée sur la borne, enregistrée sans rien envoyer au terminal */
+  const payerParCarte = async (order: any, dejaPayee: boolean) => {
     const lockKey = String(order.id);
     if (payingOrderIdsRef.current.has(lockKey)) return;
     payingOrderIdsRef.current.add(lockKey);
@@ -643,7 +654,10 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       // Commande comptoir / borne : le montant part sur le TPE. Une livraison est seulement validée.
       const isDelivery = String(order?.order_type_id || '') === ORDER_TYPE_ID.LIVRAISON;
-      const paid = await chargeOnTerminal(order, 'Carte bancaire', 0, isDelivery);
+      const alerte = dejaPayee ? alerteCarte(order.comment) : null;
+      const paid = dejaPayee
+        ? { code: alerte?.type === 'payee' ? alerte.ref : '', method: 'Carte bancaire', cashAmount: 0 }
+        : await chargeOnTerminal(order, 'Carte bancaire', 0, isDelivery);
       if (!paid) return;
 
       const updatePayload: any = { 
@@ -663,6 +677,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       // Points fidélité : crédités par la base au passage en « payée » (calcul et doublons gérés par elle)
 
+      if (dejaPayee) logAction('correction', { orderId: order.id, details: { carte_borne: Number(order.total_price) || 0, reference: alerte?.ref || null, numero: order.order_number || null } });
       toast.success(`Commande #${order.order_number || order.id.toString().slice(0, 4)} encaissée par carte`);
       
       const isFromCaisse = isCaisseOrder(order);
@@ -693,6 +708,9 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   const handleOpenCashPaymentModal = async (e: React.MouseEvent, order: any) => {
     e.stopPropagation();
     if (!(await requirePermission('encaisser'))) return;
+    const choix = await choixCarte(order);
+    if (!choix) return;
+    if (choix === 'payee') { await payerParCarte(order, true); return; }
     setPaymentOrder(order);
     setIsPaymentModalOpen(true);
   };
@@ -1020,6 +1038,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                     // Stand : nom du restaurant d'où vient la commande (borne de l'hôte)
                     const partnerName = isPartnerOrder(myRestoId(), order) ? standRestaurantName(myRestoId(), String(order.restaurant_id)) : '';
                     const typeLabel = ORDER_TYPE_LABELS[order.order_type_id] || 'SUR PLACE';
+                    const alerte = alerteCarte(order.comment);
 
                     return (
                       <React.Fragment key={order.id}>
@@ -1055,6 +1074,12 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                   </span>
                                 )}
                             </div>
+                            {alerte && (
+                              <div className="inline-flex items-center gap-2 mt-2 text-sm font-black text-red-600">
+                                <span className="w-2 h-2 rounded-full bg-red-500" />
+                                {alerte.type === 'payee' ? 'Déjà payée par carte' : 'Carte à vérifier'}
+                              </div>
+                            )}
                             {(view === 'livraisons' || (isApp && plannedDeliveryPay(order))) && (() => {
                               const planned = plannedDeliveryPay(order);
                               const isDeliveryRow = view === 'livraisons';
