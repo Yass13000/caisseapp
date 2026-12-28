@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { detailTva } from '@/lib/prix';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -236,8 +237,7 @@ const CashSessionModal = ({
 
       const restoName = resto?.restaurant_name || resto?.name || 'VOTRE RESTAURANT';
       const tvaRate = Number(resto?.tva ?? 10);
-      const totalHT = round2(totalSales / (1 + (tvaRate / 100)));
-      const totalTVA = round2(totalSales - totalHT);
+      const { ht: totalHT, vat: totalTVA } = detailTva(totalSales, tvaRate);
 
       const reportObj = {
         type: session.status === 'CLOSED' ? 'Z' : 'X',

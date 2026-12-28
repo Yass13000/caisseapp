@@ -8,44 +8,22 @@
 // Règle unique : on retrouve le prix unitaire HORS OPTIONS réellement vendu (variante, menu ou seul),
 // et on ne le remplace JAMAIS par le prix du catalogue (sinon « Nuggets (6) » à 6,50 € redevient 3,50 €).
 import { getFormattedOrderOptions } from '@/lib/orderFormatter';
+import { arrondi, estRecompense, lirePrix, premierPrix, prixDeBaseEnregistre, quantiteLigne, reductionEnregistree, somme, totalLigneEnregistree } from '@/lib/prix';
 
-const num = (v: any): number | null =>
-  v !== undefined && v !== null && v !== '' && !isNaN(Number(v)) ? Number(v) : null;
-const round2 = (v: number) => Math.round(v * 100) / 100;
+const num = lirePrix;
+const round2 = arrondi;
 
 /** Somme des options payantes d'une ligne (prix effectifs, choix offerts déjà déduits). */
 export const optionsUnitPrice = (item: any, groupMapping: Record<string, string> = {}): number =>
-  round2(
-    getFormattedOrderOptions(item, groupMapping)
-      .flatMap((g) => g.items)
-      .reduce((sum, o) => sum + (Number(o.price) || 0), 0)
-  );
+  somme(getFormattedOrderOptions(item, groupMapping).flatMap((g) => g.items).map((o) => o.price));
 
 /** Prix unitaire hors options réellement vendu pour cette ligne. */
-export const resolveBaseUnitPrice = (item: any, groupMapping: Record<string, string> = {}): number => {
-  if (!item) return 0;
-  if (item.isReward === true || item.is_reward === true) return 0;
-  const product = item.product || {};
+export const resolveBaseUnitPrice = (item: any, groupMapping: Record<string, string> = {}): number =>
+  item ? prixDeBaseEnregistre(item, optionsUnitPrice(item, groupMapping)) : 0;
 
-  // 1. Prix hors options enregistré tel quel
-  const base = num(item.base_price) ?? num(product.base_price);
-  if (base !== null) return round2(base);
-
-  // 2. Format caisse : product.price est déjà le prix hors options
-  const own = num(item.price) ?? num(item.unit_price);
-  if (own === null) return round2(num(product.price) ?? 0);
-
-  const opts = optionsUnitPrice(item, groupMapping);
-  if (opts <= 0) return round2(own);
-
-  // 3. Format app où price est hors options et unit_price options comprises (unit_price = price + options)
-  const price = num(item.price);
-  const unit = num(item.unit_price);
-  if (price !== null && unit !== null && Math.abs(unit - (price + opts)) < 0.01) return round2(price);
-
-  // 4. Ancien format borne / app sans base_price : le prix inclut les options payantes
-  return own >= opts ? round2(own - opts) : round2(own);
-};
+/** Montant d'une ligne de commande enregistrée (historique, suivi) : même règle pour tous les écrans. */
+export const savedLineTotal = (item: any, groupMapping: Record<string, string> = {}): number =>
+  item ? totalLigneEnregistree(item, optionsUnitPrice(item, groupMapping)) : 0;
 
 /**
  * Produit placé dans le ticket quand on recharge une commande :
@@ -60,7 +38,7 @@ export const buildLoadedProduct = (item: any, catalogProduct: any | null | undef
   // Référence utilisée seulement si on rouvre les options de la ligne (la fenêtre recalcule
   // menu / seul à partir d'elle) : prix du catalogue pour un produit normal, prix de la variante sinon.
   const hasVariant = variantName !== undefined && variantName !== null && String(variantName) !== '';
-  const originalBase = hasVariant ? price : (num(catalogProduct?.price) ?? price);
+  const originalBase = hasVariant ? (num(ordered.original_base_price) ?? price) : (num(catalogProduct?.price) ?? price);
 
   return {
     ...(catalogProduct || {}),
@@ -78,6 +56,9 @@ export const buildLoadedProduct = (item: any, catalogProduct: any | null | undef
   };
 };
 
+/** Prix sans options d'une ligne du ticket en cours : celui du produit posé dans le ticket. */
+const prixTicket = (line: any): number => (estRecompense(line) ? 0 : arrondi(premierPrix(line?.product?.price, line?.price)));
+
 /**
  * Lignes enregistrées par la caisse : chaque ligne porte des montants à jour et sans ambiguïté
  * (base_price hors options, unit_price options comprises, total = unit_price × quantité).
@@ -87,11 +68,16 @@ export const buildLoadedProduct = (item: any, catalogProduct: any | null | undef
 export const normalizeLinesForSave = (items: any[], groupMapping: Record<string, string> = {}): any[] =>
   (items || []).map((line) => {
     if (!line) return line;
-    const qty = Number(line.quantity) || 1;
-    const base = round2(num(line.product?.price) ?? num(line.price) ?? 0);
-    const unit = round2(base + optionsUnitPrice(line, groupMapping));
+    const qty = quantiteLigne(line);
+    const base = prixTicket(line);
+    const unit = somme([base, optionsUnitPrice(line, groupMapping)]);
     const total = round2(unit * qty);
-    const out: any = { ...line, quantity: qty, base_price: base, unit_price: unit, total, total_price: total };
+    const out: any = {
+      ...line,
+      // Une seule vérité : le prix du produit et celui de la ligne sont le même
+      ...(line.product ? { product: { ...line.product, price: base, base_price: base } } : {}),
+      quantity: qty, base_price: base, unit_price: unit, total, total_price: total,
+    };
     if (line.price !== undefined) out.price = base;
     return out;
   });
@@ -230,21 +216,19 @@ export const buildLoadedCartItem = (item: any, idx: number, orderId: string | nu
 };
 
 /** Total d'une ligne du ticket de caisse (prix hors options + options payantes) × quantité. */
-export const tillLineTotal = (item: any, groupMapping: Record<string, string> = {}): number => {
-  const groups = getFormattedOrderOptions(item, groupMapping);
-  const optsPrice = groups.flatMap((g) => g.items).reduce((sum, o) => sum + (Number(o.price) || 0), 0);
+export const tillLineTotal = (item: any, groupMapping: Record<string, string> = {}): number =>
+  item ? arrondi(somme([prixTicket(item), optionsUnitPrice(item, groupMapping)]) * quantiteLigne(item)) : 0;
 
-  let basePrice = parseFloat(item.product?.price !== undefined ? item.product.price : (item.price || 0));
+/** Réduction d'une commande, gardée par le ticket quand on la rouvre */
+export type ReductionTicket = { cents: number; label: string };
 
-  if (item.price !== undefined && item.product?.price !== undefined && optsPrice > 0) {
-    if (Math.abs(Number(item.price) - (Number(item.product.price) + optsPrice)) < 0.01) {
-      basePrice = Number(item.product.price);
-    }
-  } else if (item.price !== undefined && optsPrice > 0 && Number(item.price) > optsPrice && !item.product?.price) {
-    if (item.is_total_price || item.includes_options) {
-      basePrice = Math.max(0, Number(item.price) - optsPrice);
-    }
-  }
-
-  return (basePrice + optsPrice) * (item.quantity || 1);
+/**
+ * Réduction à reporter sur le ticket. `null` : aucune ; `false` : le total ne se retrouve pas depuis les
+ * lignes, la commande s'encaisse à son montant sans être rouverte.
+ */
+export const reductionDeLaCommande = (order: any, items: any[], groupMapping: Record<string, string>, livraison: boolean): ReductionTicket | null | false => {
+  const lignes = somme(items.map((item, i) => tillLineTotal(buildLoadedCartItem(item, i, order.id, []), groupMapping)));
+  const cents = reductionEnregistree({ total: order.total_price, lignes, frais: livraison ? order.delivery_fee : 0 });
+  if (cents === null) return false;
+  return cents > 0 ? { cents, label: String(order.coupon_title || 'Réduction') } : null;
 };

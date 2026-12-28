@@ -1,3 +1,4 @@
+import { prixTaille, somme } from '@/lib/prix';
 import React, { useState, useEffect } from 'react';
 import { X, ChevronLeft } from 'lucide-react';
 import { supabase, getActiveRestaurantId } from '@/lib/supabaseClient';
@@ -174,7 +175,7 @@ const ProductVariantsModal: React.FC<ProductVariantsModalProps> = ({
   const imageUrl = product.image_url || product.image || (product as any).image_url || null;
   const subOptionsPrice = calculateSubOptionsPrice();
   const totalPrice = selectedVariant 
-    ? selectedVariant.price + subOptionsPrice
+    ? somme([prixTaille(selectedVariant, product), subOptionsPrice])
     : 0;
 
   return (
@@ -234,7 +235,7 @@ const ProductVariantsModal: React.FC<ProductVariantsModalProps> = ({
                       {variant.variant_name}
                     </span>
                     <span className="font-black text-gray-600 text-lg">
-                      {Number(variant.price ?? product.price ?? 0).toFixed(2)}€
+                      {prixTaille(variant, product).toFixed(2)}€
                     </span>
                   </button>
                 ))}

@@ -1,7 +1,8 @@
 // @ts-nocheck
 import { supabase } from '@/lib/supabaseClient';
 import { ORDER_TYPE_ID } from './orderTypes';
-import { resolveBaseUnitPrice, tillLineTotal } from './loadedOrderPricing';
+import { resolveBaseUnitPrice, savedLineTotal } from './loadedOrderPricing';
+import { arrondi, prixOption, quantiteOption, somme } from './prix';
 
 export interface FormattedOptionItem {
   id?: string | number;
@@ -539,7 +540,9 @@ export const getFormattedOrderOptions = (
             : (opt.step_order !== undefined && opt.step_order !== null ? opt.step_order : 0))
     );
     const itemSortKds = Number(opt.sort_kds ?? opt.sort_order ?? opt._print_order ?? 0);
-    const price = typeof opt === 'string' ? 0 : safeParseFloat(opt.price);
+    // Option prise en plusieurs exemplaires (appli) : quantité et montant de la ligne
+    const optQty = quantiteOption(opt);
+    const price = arrondi(prixOption(opt) * optQty);
 
     if (!optionsByCategory.has(cleanCategoryKey)) {
       optionsByCategory.set(cleanCategoryKey, {
@@ -558,15 +561,15 @@ export const getFormattedOrderOptions = (
     const existing = grpEntry.items.find(o => o.name.toUpperCase() === displayName && !o.isSans);
 
     if (existing) {
-      existing.qty += 1;
-      existing.price += price;
+      existing.qty += optQty;
+      existing.price = arrondi(existing.price + price);
     } else {
       grpEntry.items.push({ 
         id: opt.id,
         name: displayName, 
         name_kds: directKds || displayName,
         price: price, 
-        qty: 1, 
+        qty: optQty, 
         isSans: false,
         kdsSortOrder: itemSortKds
       });
@@ -1015,7 +1018,7 @@ export const buildReceiptPayloadFromOrder = async (
   const remise = Number(order.discount_amount) || 0;
   const totalPaye = Number(order.total_price || order.total || 0);
   if (remise > 0 && totalPaye > 0) {
-    const lignes = rawItems.reduce((t, l) => t + (Number(tillLineTotal(l, optionGroupMapping)) || 0), 0);
+    const lignes = somme(rawItems.map((l) => savedLineTotal(l, optionGroupMapping)));
     if (Math.abs(lignes + Number(order.delivery_fee || 0) - remise - totalPaye) < 0.02) {
       rawItems = [...rawItems, { name: `REMISE ${order.coupon_title || ''}`.trim(), quantity: 1, price: -remise, isSolo: false }];
     }

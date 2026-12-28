@@ -27,7 +27,7 @@ import { toast } from 'sonner';
 import { claimTickets } from '@/lib/borneKitchenPrint';
 import { getFormattedOrderOptions, fetchOptionGroupMapping, buildReceiptPayloadFromOrder, buildClientReceiptPayload, buildKitchenReceiptPayload, kitchenCustomerName, stripComplementFromAddress, flattenTicketComment, plannedForLabel } from '@/lib/orderFormatter';
 import { getActiveRestoId } from '@/lib/loyaltyPoints';
-import { mapOrderItemsForTill, extractOrderItems, orderItemName } from '@/lib/loadedOrderPricing';
+import { mapOrderItemsForTill, extractOrderItems, orderItemName, reductionDeLaCommande, savedLineTotal, type ReductionTicket } from '@/lib/loadedOrderPricing';
 import { PaymentModal } from '@/pages/Caisse';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
@@ -42,7 +42,7 @@ import { StudioSheet, StudioCard, StudioRow, StudioButton } from '@/components/u
 
 interface OrderTrackerModalProps {
   onClose: () => void;
-  onLoadOrder: (orderDetails: any[], orderId: string | number, orderType?: string, clientInfo?: any, isFromCaisse?: boolean) => void;
+  onLoadOrder: (orderDetails: any[], orderId: string | number, orderType?: string, clientInfo?: any, isFromCaisse?: boolean, reduction?: ReductionTicket | null, ticketPerime?: boolean) => void;
   restaurantName?: string;
 }
 
@@ -58,45 +58,7 @@ const getSecureSetting = (key: string, defaultValue: any) => {
   return local;
 };
 
-const getItemTotal = (item: any, groupMapping: Record<string, string> = {}) => {
-  if (!item) return 0;
-  if (item.isReward || item.is_reward) return 0;
-
-  const qty = Number(item.quantity) || 1;
-
-  if (item.total_price !== undefined && item.total_price !== null && !isNaN(Number(item.total_price))) {
-    return Number(item.total_price);
-  }
-  if (item.totalPrice !== undefined && item.totalPrice !== null && !isNaN(Number(item.totalPrice))) {
-    return Number(item.totalPrice);
-  }
-  if (item.total !== undefined && item.total !== null && !isNaN(Number(item.total))) {
-    return Number(item.total);
-  }
-  if (item.item_total !== undefined && item.item_total !== null && !isNaN(Number(item.item_total))) {
-    return Number(item.item_total);
-  }
-
-  const groups = getFormattedOrderOptions(item, groupMapping);
-  const optsPrice = groups.flatMap(g => g.items).reduce((sum, o) => sum + (Number(o.price) || 0), 0);
-
-  const directPrice = item.price !== undefined ? parseFloat(item.price) : (item.unit_price !== undefined ? parseFloat(item.unit_price) : undefined);
-  const explicitBasePrice = (item.base_price !== undefined && item.base_price !== null) 
-    ? parseFloat(item.base_price) 
-    : (item.product?.base_price !== undefined && item.product?.base_price !== null)
-      ? parseFloat(item.product.base_price)
-      : undefined;
-
-  if (directPrice !== undefined && !isNaN(directPrice) && directPrice > 0) {
-    if (explicitBasePrice !== undefined && explicitBasePrice < directPrice) {
-      return directPrice * qty;
-    }
-    return directPrice * qty;
-  }
-
-  const base = explicitBasePrice ?? parseFloat(item.product?.price ?? 0);
-  return (base + optsPrice) * qty;
-};
+const getItemTotal = savedLineTotal;
 
 // Lecture des lignes d'une commande : calcul commun de la caisse
 const extractItemsSafely = extractOrderItems;
@@ -494,12 +456,6 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       toast.error("Commande de l'autre restaurant : encaissez-la directement");
       return;
     }
-    // Remise déjà appliquée (code promo de l'appli, borne) : le ticket recalcule le total depuis les lignes
-    // et la remise disparaîtrait. Elle s'encaisse ici, à son montant.
-    if (Number(order.discount_amount) > 0) {
-      toast.error("Commande avec remise : encaissez-la ici");
-      return;
-    }
     let items = [];
     try {
       // Calcul commun (aussi vérifié par « npm run verif:encaissement »)
@@ -529,7 +485,14 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       fee: order.delivery_fee || 0
     };
 
-    onLoadOrder(items, order.id, resolvedOrderType, clientInfo, isCaisseOrder(order));
+    // Réduction (code promo de l'appli, borne) : elle suit la commande dans le ticket
+    const reduction = reductionDeLaCommande(order, items, optionGroupMapping, resolvedOrderType === 'LIVRAISON');
+    if (reduction === false) {
+      toast.error("Total différent des articles : encaissez-la ici");
+      return;
+    }
+
+    onLoadOrder(items, order.id, resolvedOrderType, clientInfo, isCaisseOrder(order), reduction, order.payment_method === 'en attente');
     onClose();
   };
 

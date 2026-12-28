@@ -1,3 +1,4 @@
+import { prixTaille } from '@/lib/prix';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
 import { UpsellProduct } from '../types';
 import React from 'react';
@@ -53,7 +54,7 @@ export const fetchUpsellProducts = async (): Promise<UpsellProduct[]> => {
           const smallestVariant = variants[0];
           return {
             ...product,
-            price: smallestVariant.price || product.price || 0,
+            price: prixTaille(smallestVariant, product),
             name: `${product.name} ${smallestVariant.pieces_count || ''} pièces`.trim(),
             variant_id: smallestVariant.id,
             pieces_count: smallestVariant.pieces_count

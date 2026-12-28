@@ -7,7 +7,7 @@ export interface CardCharge {
   totalCents: number;
   method: string;
   cashAmount: number;
-  discount?: { amount: number; label: string; reason: string } | null;
+  discount?: { amount: number; label: string; reason: string; reprise?: boolean } | null;
   /** Code SumUp (absent si validé à la main) */
   code: string | null;
   at: number;

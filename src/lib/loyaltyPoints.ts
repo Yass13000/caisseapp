@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { pointsGagnes } from './prix';
 import { supabase, RESTAURANT_ID } from './supabaseClient';
 import { executeWithLock } from './transactionLock';
 
@@ -188,7 +189,7 @@ export const ensureProfilePointsSynced = async (
  * Calcule les points gagnés (2 points / euro)
  */
 export const calculatePointsFromAmount = (amount: number): number => {
-  return Math.floor(amount * POINTS_PER_EURO);
+  return pointsGagnes(amount, POINTS_PER_EURO);
 };
 
 /**

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { savedLineTotal } from '@/lib/loadedOrderPricing';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
@@ -68,23 +69,7 @@ const ORIGIN_ICONS: Record<string, string> = {
   'Caisse': 'SVG/comptoir.svg'
 };
 
-const getItemTotal = (item: any, groupMapping: Record<string, string> = {}) => {
-  if (!item) return 0;
-  if (item.isReward) return 0;
-
-  if (item.total_price !== undefined && item.total_price !== null && !isNaN(Number(item.total_price))) {
-    return Number(item.total_price);
-  }
-  if (item.total !== undefined && item.total !== null && !isNaN(Number(item.total))) {
-    return Number(item.total);
-  }
-
-  const basePrice = parseFloat(item.product?.base_price ?? item.base_price ?? item.product?.price ?? item.price ?? 0);
-  const groups = getFormattedOrderOptions(item, groupMapping);
-  const optsPrice = groups.flatMap(g => g.items).reduce((sum, o) => sum + (Number(o.price) || 0), 0);
-
-  return (basePrice + optsPrice) * (item.quantity || 1);
-};
+const getItemTotal = savedLineTotal;
 
 const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCorrectOrder, onOpenDrawer }: OrderHistoryModalProps) => {
   const [orders, setOrders] = useState<any[]>([]);

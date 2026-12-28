@@ -30,9 +30,12 @@ export const isCategoryOpen = (cat: any, now: Date = new Date()): boolean => {
   if (!cat || !hasCategorySchedule(cat)) return true;
   const { day, hm } = parisClock(now);
   const days = Array.isArray(cat.active_days) ? cat.active_days.map(normDay).filter(Boolean) : [];
-  if (days.length > 0 && !days.includes(day)) return false;
   const start = hhmm(cat.start_time);
   const end = hhmm(cat.end_time);
+  // Plage qui passe minuit (18:00 → 02:00) : à 1 h du matin, c'est encore la soirée de la veille
+  const veille = Boolean(start && end) && start > end && hm < end;
+  const jour = veille ? WEEK_DAYS[((WEEK_DAYS as readonly string[]).indexOf(day) + 6) % 7] : day;
+  if (days.length > 0 && !days.includes(jour)) return false;
   if (!start || !end || start === end) return true;
   // Fin exclue : 11:00 → 14:00 = commandable jusqu'à 13:59
   return start < end ? hm >= start && hm < end : hm >= start || hm < end;

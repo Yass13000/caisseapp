@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { enCentimes, premierPrix, prixTaille, somme } from '@/lib/prix';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
@@ -63,7 +64,7 @@ import { NumPadInput } from '@/components/NumPadInput';
 import PosSetup from '@/components/PosSetup';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { announceDevicePresence, newDeviceId } from '@/lib/devicePresence';
-import { buildLoadedCartItem, normalizeLinesForSave, tillLineTotal, extractRealProductId, mapOrderItemsForTill, orderItemName, extractOrderItems } from '@/lib/loadedOrderPricing';
+import { buildLoadedCartItem, normalizeLinesForSave, tillLineTotal, extractRealProductId, mapOrderItemsForTill, orderItemName, extractOrderItems, reductionDeLaCommande, type ReductionTicket } from '@/lib/loadedOrderPricing';
 import { publishCustomerCart, publishCustomerPayment, showCustomerThanks } from '@/lib/customerDisplay';
 import { isCategoryOpen, categoryScheduleLabel, hasCategorySchedule } from '@/lib/categorySchedule';
 import { TapToPayIcon, publicAsset } from '@/components/MaskIcon';
@@ -326,7 +327,7 @@ const LiveClock = React.memo(({ kind }: { kind: 'time' | 'date' }) => {
 type PayMethod = 'CB' | 'Espèces' | 'TR';
 type PayLine = { id: number; method: PayMethod; amount: number; tendered: number }; // centimes
 
-const toCents = (v: number) => Math.round((Number(v) || 0) * 100);
+const toCents = enCentimes;
 const fmtCents = (c: number) => (c / 100).toFixed(2).replace('.', ',');
 const parseInputCents = (s: string) => {
   if (!s || s === '.') return 0;
@@ -335,7 +336,9 @@ const parseInputCents = (s: string) => {
 };
 
 // ── Remise : motif (employé avec prénom, promo), % ou €, puis confirmation ──
-type AppliedDiscount = { cents: number; label: string; reason: 'Employé' | 'Promo' };
+type AppliedDiscount = { cents: number; label: string; reason: 'Employé' | 'Promo'; reprise?: boolean };
+/** Remise envoyée à l'encaissement. `reprise` : déjà sur la commande rouverte, pas faite par la caissière */
+type PaymentDiscount = { amount: number; label: string; reason: string; reprise?: boolean };
 
 const DiscountSheet = ({ totalCents, feeCents = 0, onCancel, onApply, busy }: {
   /** Montant remisable : les produits seuls (les frais de livraison ne sont jamais remisés) */
@@ -486,9 +489,9 @@ const DiscountSheet = ({ totalCents, feeCents = 0, onCancel, onApply, busy }: {
   );
 };
 
-export const PaymentModal = ({ subtotal, deliveryFee = 0, themeColors, onClose, onConfirm, onOffer, isProcessing }: any) => {
+export const PaymentModal = ({ subtotal, deliveryFee = 0, reduction = null, themeColors, onClose, onConfirm, onOffer, isProcessing }: any) => {
   const [discountOpen, setDiscountOpen] = useState(false);
-  const [discount, setDiscount] = useState<AppliedDiscount | null>(null);
+  const [discount, setDiscount] = useState<AppliedDiscount | null>(reduction);
   const grossCents = toCents(subtotal);
   // Frais de livraison : jamais remisés (une remise en % ne porte que sur les produits)
   const feeCents = Math.min(Math.max(0, toCents(deliveryFee)), grossCents);
@@ -528,7 +531,7 @@ export const PaymentModal = ({ subtotal, deliveryFee = 0, themeColors, onClose, 
       ? (split(false).length <= 50 ? split(false) : split(true))
       : label(merged[0].m);
     const cash = (merged.find(x => x.m === 'Espèces')?.c || 0) / 100;
-    const discountInfo = discount ? { amount: discount.cents / 100, label: discount.label, reason: discount.reason } : null;
+    const discountInfo = discount ? { amount: discount.cents / 100, label: discount.label, reason: discount.reason, ...(discount.reprise ? { reprise: true } : {}) } : null;
     Promise.resolve(onConfirm(method, cash, discountInfo)).finally(() => { confirmLockRef.current = false; });
   };
 
@@ -665,7 +668,7 @@ export const PaymentModal = ({ subtotal, deliveryFee = 0, themeColors, onClose, 
                     <span className="line-through">{fmtCents(grossCents)} €</span> → {fmtCents(totalCents)} €
                   </div>
                 </div>
-                {lines.length === 0 && (
+                {lines.length === 0 && !discount.reprise && (
                   <button type="button" onClick={() => setDiscount(null)} disabled={busy} aria-label="Retirer la remise" className="w-11 h-11 rounded-lg text-violet-400 hover:text-red-500 hover:bg-red-50 flex items-center justify-center active:scale-95 cursor-pointer">
                     <X size={18} />
                   </button>
@@ -900,7 +903,7 @@ const Caisse = () => {
   // si rien n'a changé
   const loadedKitchenPrintedRef = useRef<boolean>(false);
   // Ce qu'était la commande rouverte (type, frais) : son ticket client n'est sauté que si rien n'a changé
-  const loadedPrintRef = useRef<{ id: string; type: string | null; fee: number } | null>(null);
+  const loadedPrintRef = useRef<{ id: string; type: string | null; fee: number; perime?: boolean } | null>(null);
 
   // ── Correction d'une commande DÉJÀ PAYÉE (historique → Modifier) ──
   // Le ticket contient la commande ; « Payer » ouvre la fenêtre de correction : seul l'écart
@@ -1011,7 +1014,7 @@ const Caisse = () => {
     loadMapping();
   }, [cartState.items]);
 
-  const subtotal = cartState.items.reduce((total, item) => total + getItemTotal(item, optionGroupMapping), 0);
+  const subtotal = somme(cartState.items.map((item) => getItemTotal(item, optionGroupMapping)));
   const cartItemCount = cartState.items.reduce((sum, item) => sum + (item.quantity || 1), 0);
 
   // Récompenses offertes à la caisse (celles d'une commande appli ou borne sont déjà débitées)
@@ -1161,7 +1164,17 @@ const Caisse = () => {
     };
   }, [standPartnersKey]);
   const activeDeliveryFee = orderType === 'LIVRAISON' ? (parseFloat(deliveryFee) || 0) : 0;
-  const finalTotal = subtotal + activeDeliveryFee;
+  const finalTotal = somme([subtotal, activeDeliveryFee]);
+
+  // Réduction de la commande rouverte : elle reste sur le ticket quoi qu'on y change, en euros,
+  // et ne porte jamais sur les frais de livraison
+  const [loadedReduction, setLoadedReduction] = useState<(ReductionTicket & { orderId: string }) | null>(null);
+  const reductionCents = loadedReduction && String(loadedOrderId ?? '') === loadedReduction.orderId
+    ? Math.min(loadedReduction.cents, enCentimes(subtotal)) : 0;
+  const reductionTicket: PaymentDiscount | null = reductionCents > 0
+    ? { amount: reductionCents / 100, label: loadedReduction!.label, reason: 'Promo', reprise: true } : null;
+  /** Montant réellement dû */
+  const dueTotal = somme([finalTotal, -reductionCents / 100]);
 
   // Tickets cuisine des commandes payées à la borne (même caisse verrouillée)
   useBorneKitchenPrinting(posRestoId, isOnline);
@@ -1241,10 +1254,10 @@ const Caisse = () => {
       lines,
       count: cartItemCount,
       deliveryFee: activeDeliveryFee,
-      total: finalTotal,
+      total: dueTotal,
       lastKey: null,
     });
-  }, [cartState.items, optionGroupMapping, orderType, activeDeliveryFee, finalTotal, cartItemCount, restaurantName, restaurantLogo, themeColors, posRestoId]);
+  }, [cartState.items, optionGroupMapping, orderType, activeDeliveryFee, dueTotal, cartItemCount, restaurantName, restaurantLogo, themeColors, posRestoId]);
 
   const hasActiveOrderData = cartItemCount > 0 || !!clientInfo || !!loadedOrderId || deliveryFee > 0;
 
@@ -1802,13 +1815,14 @@ const Caisse = () => {
     }
   };
 
-  const handleLoadOrderIntoCart = (items: any[], orderId: string | number, loadedOrderType?: string, loadedClientInfo?: any, isFromCaisse: boolean = true) => {
+  const handleLoadOrderIntoCart = (items: any[], orderId: string | number, loadedOrderType?: string, loadedClientInfo?: any, isFromCaisse: boolean = true, reduction: ReductionTicket | null = null, ticketPerime: boolean = false) => {
     // Des articles pas encore enregistrés seraient perdus (une commande rouverte sans changement ne perd rien)
     if (cartState.items.filter(Boolean).length > 0 && String(loadedOrderId ?? '') !== String(orderId) && !(loadedOrderId && isLoadedUnchanged())) {
       customToast("Terminez ou videz le ticket en cours d'abord", "error");
       return;
     }
     setLoadedOrderId(orderId);
+    setLoadedReduction(reduction ? { ...reduction, orderId: String(orderId) } : null);
     loadedCommentRef.current = String(loadedClientInfo?.comment || loadedClientInfo?.notes || '');
     loadedOrderFromCaisseRef.current = isFromCaisse;
     loadedKitchenPrintedRef.current = false;
@@ -1816,6 +1830,7 @@ const Caisse = () => {
       id: String(orderId),
       type: loadedOrderType && activeOrderTypes.includes(loadedOrderType) ? loadedOrderType : null,
       fee: parseFloat(loadedClientInfo?.fee || loadedClientInfo?.delivery_fee) || 0,
+      perime: ticketPerime,
     };
     // Indice pour le mode hors ligne seulement (en ligne, l'encaissement réserve les tickets lui-même).
     // Réponse ignorée si une autre commande a été ouverte entre-temps.
@@ -1863,7 +1878,8 @@ const Caisse = () => {
   // avant, la variable lue ici n'existait pas → plantage après un encaissement hors ligne)
   const loadedUnchangedForReceipt = (hasDiscount = false) => {
     const snap = loadedPrintRef.current;
-    if (!snap || !isLoadedUnchanged() || hasDiscount) return false;
+    // Déjà reprise puis remise en attente à la caisse : le ticket sorti à l'arrivée n'a plus le bon montant
+    if (!snap || snap.perime || !isLoadedUnchanged() || hasDiscount) return false;
     if (snap.type !== null && snap.type !== orderType) return false;
     return Math.abs((Number(deliveryFee) || 0) - snap.fee) < 0.005;
   };
@@ -1888,6 +1904,11 @@ const Caisse = () => {
     if (items.length === 0) { customToast("Commande vide ou illisible", "error"); return; }
 
     const orderTypeLabel = ORDER_TYPE_BY_ID[order.order_type_id] || 'SUR PLACE';
+    // Payée moins cher que ses articles : la recalculer redemanderait la réduction au client
+    if (reductionDeLaCommande(order, items, mapping, orderTypeLabel === 'LIVRAISON') !== null) {
+      customToast("Commande avec remise : seulement annulable", "error");
+      return;
+    }
     const complement = order.customer_address_complement || order.address_complement || '';
     const clientInfo = {
       name: order.customer_name || '',
@@ -2178,6 +2199,12 @@ const Caisse = () => {
   };
   handleSelectProductRef.current = handleSelectProduct;
 
+  /** Ligne du ticket ouverte pour modification : ce qui a déjà été facturé */
+  const ligneVendue = () => {
+    const l: any = editingItemKey ? cartState.items.find((item: any) => (item.customKey || item.cartKey || item.id) === editingItemKey) : null;
+    return l ? { prix: premierPrix(l.product?.price, l.price), options: l.selectedSubOptions || l.product?.selectedSubOptions || l.options || [] } : null;
+  };
+
   const handleAddToCartFromModal = (p: Product, incomingData: any) => {
     let finalFlatOptions: any[] = [];
     let finalRawSelections: any = null;
@@ -2290,8 +2317,10 @@ const Caisse = () => {
   const payWithTerminal = async (
     method: string,
     cashAmount: number = 0,
-    discount: { amount: number; label: string; reason: string } | null = null
+    remise: PaymentDiscount | null = null
   ) => {
+    // Commande rouverte avec une réduction : elle s'applique quel que soit le bouton utilisé
+    const discount = remise ?? reductionTicket;
     if (correctionActiveRef.current) return;
     if (isSubmittingRef.current || isProcessing || soloBusyRef.current) return;
     const key = chargeKey(loadedOrderId);
@@ -2382,8 +2411,10 @@ const Caisse = () => {
   const finalizePayment = async (
     method: string,
     cashAmount: number = 0,
-    discount: { amount: number; label: string; reason: string } | null = null
+    remise: PaymentDiscount | null = null
   ) => {
+    // Commande rouverte avec une réduction : elle s'applique quel que soit le bouton utilisé
+    const discount = remise ?? reductionTicket;
     // Remise (employé, promo) : total_price = montant réellement dû, discount_amount = remise,
     // coupon_title = motif (+ prénom). Remise totale = commande offerte : payée à 0 €,
     // aucun chiffre d'affaires ne la compte, pas de tiroir ni de ticket client.
@@ -2487,7 +2518,7 @@ const Caisse = () => {
           }
           clearCharge(paymentKey);
           customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine (hors-ligne)` : `Encaissé (Hors-ligne) ${recordedTotal.toFixed(2)}€`, "success");
-          if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
+          if (discount && !discount.reprise) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
 
           const isCashMethodOffline = String(cleanPaymentMethod).toLowerCase().includes('espece') || 
                                       String(cleanPaymentMethod).toLowerCase().includes('espèces') || 
@@ -2500,7 +2531,7 @@ const Caisse = () => {
           // Hors ligne : on se fie à ce qu'on savait en ouvrant la commande
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount))) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
           
@@ -2624,7 +2655,7 @@ const Caisse = () => {
         await avecDelai(debitLoyaltyRewards(savedOrderId, targetOrderNumber, activeRestoId, cartState.items, orderPayload.comment, loyaltyLinked), 10000)
           .catch(() => customToast("Points fidélité à vérifier", "error"));
         customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine` : `Encaissé ${recordedTotal.toFixed(2)}€${discount ? ` (remise -${discountAmount.toFixed(2)}€)` : ''}`, "success");
-        if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
+        if (discount && !discount.reprise) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
 
         const isCashMethodOnline = String(cleanPaymentMethod).toLowerCase().includes('espece') || 
                                    String(cleanPaymentMethod).toLowerCase().includes('espèces') || 
@@ -2639,7 +2670,7 @@ const Caisse = () => {
         const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current
           && (await avecDelai(claimTickets(loadedOrderId), 6000).catch(() => 'error')) === 'taken';
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-        if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount))) {
+        if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
           receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
         }
         
@@ -2694,7 +2725,7 @@ const Caisse = () => {
           }
           clearCharge(paymentKey);
           customToast(isOffered ? `${method} : ${finalTotal.toFixed(2)}€ envoyés en cuisine (hors-ligne)` : `Encaissé (Hors-ligne) ${recordedTotal.toFixed(2)}€`, "success");
-          if (discount) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
+          if (discount && !discount.reprise) logAction(isOffered ? 'offert' : 'remise', { orderId: loadedOrderId || offlineId, details: { montant: discountAmount, libelle: discount.label, motif: discount.reason, total: finalTotal } });
 
           // Comme une vente normale : sans tiroir ouvert, impossible de rendre la monnaie
           if (!isOffered && (/esp[eè]ces|cash/i.test(cleanPaymentMethod) || cashAmount > 0)) openCashDrawer(true);
@@ -2702,7 +2733,7 @@ const Caisse = () => {
           // Hors ligne : on se fie à ce qu'on savait en ouvrant la commande
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
-          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount))) {
+          if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
             receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
 
@@ -2761,6 +2792,8 @@ const Caisse = () => {
     // Impression en tâche de fond : la caisse est libérée sans attendre l'imprimante
     let receiptPrint: Promise<void> = Promise.resolve();
 
+    const reductionFields = reductionTicket ? { discount_amount: reductionTicket.amount, coupon_title: reductionTicket.label.slice(0, 120) } : {};
+
     try {
       const sessionId = await ensureOpenSession();
       if (!sessionId) {
@@ -2791,7 +2824,8 @@ const Caisse = () => {
         // Référence unique de la vente : la synchro hors-ligne ne l'insère jamais deux fois
         ...(loadedOrderId ? {} : { checkout_reference: offlineId }),
         restaurant_id: activeRestoId,
-        total_price: parseFloat(finalTotal.toFixed(2)),
+        total_price: dueTotal,
+        ...reductionFields,
         delivery_fee: activeDeliveryFee, 
         is_paid: false,
         payment_status: 'pending',
@@ -2815,11 +2849,12 @@ const Caisse = () => {
       // Mêmes tickets en ligne, hors ligne et en secours : consigne livreur puis cuisine
       const printPendingTickets = () => {
         if (deliveryPay && getSecureSetting('auto_print_receipt', 'true') !== 'false') {
-          const note = deliveryPayNote(deliveryPay, finalTotal);
+          const note = deliveryPayNote(deliveryPay, dueTotal);
           const baseComment = orderPayload.comment ? `${orderPayload.comment} | ` : '';
           receiptPrint = generateAndPrintReceipt(
             restaurantInfo, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
-            cartState.items, subtotal, activeDeliveryFee, finalTotal, 0,
+            reductionTicket ? [...cartState.items, { name: `REMISE ${reductionTicket.label}`, quantity: 1, price: -reductionTicket.amount, isSolo: false }] : cartState.items,
+            subtotal, activeDeliveryFee, dueTotal, 0,
             { ...(effectiveClient || {}), comment: `${baseComment}${note}` }, optionGroupMapping
           );
         }
@@ -2845,7 +2880,7 @@ const Caisse = () => {
             customToast("Commande NON enregistrée : réessayez", "error");
             return;
           }
-          customToast(`En attente (Hors-ligne) ${finalTotal.toFixed(2)}€`, "success");
+          customToast(`En attente (Hors-ligne) ${dueTotal.toFixed(2)}€`, "success");
           
           printPendingTickets();
 
@@ -2887,7 +2922,8 @@ const Caisse = () => {
             cash_amount: deliveryPay?.method === 'Espèces' ? deliveryPay.cashGiven : 0, 
             order_type_id: currentOrderTypeId || undefined, 
             order_details: cleanOrderDetails, 
-            total_price: parseFloat(finalTotal.toFixed(2)), 
+            total_price: dueTotal, 
+            ...reductionFields,
             delivery_fee: activeDeliveryFee, 
             session_id: sessionId 
           };
@@ -2940,8 +2976,8 @@ const Caisse = () => {
           .catch(() => customToast("Points fidélité à vérifier", "error"));
         customToast(
           deliveryPay
-            ? `Livraison envoyée : ${deliveryPay.method} à encaisser par le livreur (${finalTotal.toFixed(2)}€)`
-            : `Commande en attente de ${finalTotal.toFixed(2)}€`,
+            ? `Livraison envoyée : ${deliveryPay.method} à encaisser par le livreur (${dueTotal.toFixed(2)}€)`
+            : `Commande en attente de ${dueTotal.toFixed(2)}€`,
           "success"
         );
 
@@ -2982,7 +3018,7 @@ const Caisse = () => {
             customToast("Commande NON enregistrée : réessayez", "error");
             return;
           }
-          customToast(`En attente (Hors-ligne) ${finalTotal.toFixed(2)}€`, "success");
+          customToast(`En attente (Hors-ligne) ${dueTotal.toFixed(2)}€`, "success");
           printPendingTickets();
 
           clearCart();
@@ -3356,9 +3392,15 @@ const Caisse = () => {
                 <span className="text-sm text-gray-300 tabular-nums whitespace-nowrap">Payé {euros(correction.oldCents)}</span>
               </div>
             )}
+            {reductionTicket && (
+              <div className="flex justify-between items-center gap-2 mb-1 text-sm font-bold text-violet-600">
+                <span className="truncate">{reductionTicket.label}</span>
+                <span className="tabular-nums whitespace-nowrap">-{reductionTicket.amount.toFixed(2)} €</span>
+              </div>
+            )}
             <div className="flex justify-between items-end mb-3">
               <span className="text-gray-400 font-bold text-xs uppercase tracking-wider">Total</span>
-              <span className="text-2xl font-black whitespace-nowrap" style={{ color: themeColors.secondary }}>{finalTotal.toFixed(2)} €</span>
+              <span className="text-2xl font-black whitespace-nowrap" style={{ color: themeColors.secondary }}>{dueTotal.toFixed(2)} €</span>
             </div>
             
             <div className="flex gap-2">
@@ -3373,7 +3415,7 @@ const Caisse = () => {
 
               <button 
                 disabled={cartItemCount === 0 || isProcessing || isSubmittingRef.current || correctionBusy} 
-                onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else setIsPaymentModalOpen(true); }} 
+                onClick={async () => { if (correctionActive) { openCorrectionSheet(); return; } if (!(await requirePermission('encaisser'))) return; if (dueTotal === 0 && reductionTicket) { if (!blockedByCharge()) finalizePayment('', 0); return; } if (orderType === 'LIVRAISON') setIsDeliveryPayOpen(true); else setIsPaymentModalOpen(true); }} 
                 className="flex-1 text-white font-black text-xl py-3 rounded-xl shadow-md active:scale-95 disabled:opacity-50 transition-transform uppercase tracking-wider cursor-pointer" 
                 style={{ backgroundColor: correctionActive ? '#111827' : themeColors.primary }}
               >
@@ -3507,7 +3549,7 @@ const Caisse = () => {
 
       {isDeliveryPayOpen && (
         <DeliveryPaymentModal
-          total={finalTotal}
+          total={dueTotal}
           themeColors={themeColors}
           isProcessing={isProcessing}
           onClose={() => setIsDeliveryPayOpen(false)}
@@ -3518,7 +3560,7 @@ const Caisse = () => {
 
       <AnimatePresence>
         {isPaymentModalOpen && (
-          <PaymentModal subtotal={finalTotal} deliveryFee={activeDeliveryFee} themeColors={themeColors} onClose={() => setIsPaymentModalOpen(false)} onConfirm={payWithTerminal} onOffer={(d: any) => { if (blockedByCharge()) return; finalizePayment('', 0, d); }} isProcessing={isProcessing} />
+          <PaymentModal subtotal={finalTotal} deliveryFee={activeDeliveryFee} reduction={reductionTicket ? { cents: reductionCents, label: reductionTicket.label, reason: 'Promo', reprise: true } : null} themeColors={themeColors} onClose={() => setIsPaymentModalOpen(false)} onConfirm={payWithTerminal} onOffer={(d: any) => { if (blockedByCharge()) return; finalizePayment('', 0, d); }} isProcessing={isProcessing} />
         )}
       </AnimatePresence>
 
@@ -3587,6 +3629,7 @@ const Caisse = () => {
             setInitialSelections(null); 
           }} 
           onAddToCart={(p, s) => handleAddToCartFromModal(p, s)} 
+          vendu={ligneVendue()}
         />
       )}
 
@@ -3601,7 +3644,7 @@ const Caisse = () => {
             const finalName = cleanVariantName ? `${selectedProductForVariants.name} (${cleanVariantName})` : selectedProductForVariants.name;
             const baseProductId = selectedProductForVariants.id;
             const variantProductId = `${baseProductId}-var_${v.id}`;
-            const variantPrice = v.price || v.price_supplement || selectedProductForVariants.price;
+            const variantPrice = prixTaille(v, selectedProductForVariants);
 
             const variantProduct: Product = { 
               ...selectedProductForVariants, 

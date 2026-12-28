@@ -2,6 +2,7 @@
 // Client fidèle à la caisse : retrouvé par son code (6 chiffres) ou son téléphone, sur tous les magasins
 // de la franchise. La base crédite elle-même les points à l'encaissement (2 points par euro payé) ;
 // la caisse rattache seulement le client à la vente et débite les récompenses, reliées à la commande.
+import { prixTaille } from './prix';
 import { toast } from 'sonner';
 import { supabase } from './supabaseClient';
 import { getLoyaltyScope, getUserLoyaltyBalance } from './loyaltyPoints';
@@ -131,7 +132,7 @@ export const loadRewardChoices = async (restoId: string): Promise<RewardChoice[]
       .map((l: any) => ({
         id: Number(l.product.id),
         name: l.variant?.variant_name ? `${look(l).name} (${l.variant.variant_name})` : look(l).name,
-        price: Number(l.variant?.price ?? l.product.price) || 0,
+        price: prixTaille(l.variant, l.product),
         image_url: look(l).image || null,
         solo: look(l).solo,
         variantId: l.variant_id || null,

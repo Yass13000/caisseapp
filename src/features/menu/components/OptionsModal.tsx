@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { choixOfferts, ecartMenuSeul, premierPrix, prixEtapeModifiee, prixFormule, prixFormuleModifiee, prixOption, prixProduitEnOption, quantiteOption, somme, type ChoixFacture } from '@/lib/prix';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
@@ -7,6 +8,7 @@ import {
   snapshotOptionSubGroups, snapshotGroupProducts
 } from '@/features/menu/optionsPreload';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { toast } from 'sonner';
 
 export interface CustomizationOption { 
   id: number | string; 
@@ -94,15 +96,6 @@ const isStepHiddenInSolo = (step: { is_menu?: boolean; hide_if_solo?: boolean; g
   return false;
 };
 
-// Calcul réversible selon le default_type d'origine du produit
-const calculateBasePrice = (catalogPrice: number, isSolo: boolean, defType: 'menu' | 'solo', discount: number) => {
-  if (defType === 'solo') {
-    return (!isSolo && discount > 0) ? catalogPrice + discount : catalogPrice;
-  } else {
-    return (isSolo && discount > 0) ? Math.max(0, catalogPrice - discount) : catalogPrice;
-  }
-};
-
 // Parser universel pour excluded_product_ids
 const parseExcludedProductIds = (raw: any): Set<string> => {
   const result = new Set<string>();
@@ -164,8 +157,8 @@ const extractAllChoicesFromSource = (...sources: any[]): any[] => {
       } else if (Array.isArray(val.sub_choices) && val.sub_choices.length > 0) {
         // Option regroupée « Frites (Mayo, Blanche) » : on retrouve l'option seule (prix hors sauces)
         // puis chaque sous-option, pour que la modification ne compte pas les sauces deux fois.
-        const subTotal = val.sub_choices.reduce((sum: number, c: any) => sum + (Number(c?.price) || 0), 0);
-        const own = (v: any) => (v === undefined || v === null || isNaN(Number(v)) ? v : Math.max(0, Math.round((Number(v) - subTotal) * 100) / 100));
+        const subTotal = somme(val.sub_choices.map((c: any) => c?.price));
+        const own = (v: any) => (v === undefined || v === null || isNaN(Number(v)) ? v : Math.max(0, somme([v, -subTotal])));
         const baseName = String(val.name || '').replace(/\s*\([^()]*\)\s*$/, '');
         flat.push({ ...val, name: baseName, option_name: baseName, price: own(val.price), unit_price: own(val.unit_price), effective_price: own(val.effective_price), sub_choices: undefined });
         val.sub_choices.forEach((c: any) => flat.push({ ...c, isSubOption: true }));
@@ -201,9 +194,8 @@ const mergeChildChoices = (list: any[]): any[] => {
   }
   return out.map((p) => {
     if (!p.sub_choices?.length) return p;
-    const extra = p.sub_choices.reduce((sum: number, c: any) => sum + c.price, 0);
     const name = `${p.name} (${p.sub_choices.map((c: any) => c.name).join(', ')})`;
-    const price = Math.round(((Number(p.price) || 0) + extra) * 100) / 100;
+    const price = somme([p.price, ...p.sub_choices.map((c: any) => c.price)]);
     const merged: any = { ...p, name, option_name: name, price };
     if (p.unit_price !== undefined) merged.unit_price = price;
     if (p.effective_price !== undefined) merged.effective_price = price;
@@ -211,7 +203,35 @@ const mergeChildChoices = (list: any[]): any[] => {
   });
 };
 
-const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any) => {
+/** Un choix vendu en plusieurs exemplaires (« 2 × Cheddar » de l'appli) redevient autant de choix */
+const unParUn = (list: any[]): any[] =>
+  list.flatMap((c) => (c && typeof c === 'object' ? Array.from({ length: quantiteOption(c) }, () => c) : [c]));
+
+const cleChoix = (o: any): string => cleanId(o?.id ?? o?.option_id) || normalizeStr(o?.name || o?.option_name);
+const memeGroupe = (step: any, o: any): boolean => {
+  const id = o?.option_group_id ?? o?.group_id ?? o?.groupId;
+  const nom = normalizeStr(o?.groupName || o?.group_name || o?.option_group_name || '');
+  return (id !== undefined && id !== null && String(step.option_group_id) === String(id)) || (!!nom && normalizeStr(step.group_name) === nom);
+};
+
+/** `vendu` : ligne du ticket en cours de modification, avec son prix hors options et ses choix facturés */
+const OptionsModal = ({ product, onAddToCart, onClose, initialSelections, vendu = null }: any) => {
+  const venduRef = useRef<{ prix: number; options: any[] } | null>(vendu);
+  const etaitSeulRef = useRef(false);
+  /** Choix déjà facturés, par étape : ce qui n'est pas touché garde son prix */
+  const [choixVendus, setChoixVendus] = useState<Record<string, ChoixFacture[]>>({});
+  const choixVendusRef = useRef(choixVendus);
+  choixVendusRef.current = choixVendus;
+  const prixEtapeDe = (stepId: string, sels: any[], offerts: unknown, vendus: Record<string, ChoixFacture[]>) =>
+    prixEtapeModifiee(sels.map((o) => ({ cle: cleChoix(o), prix: o.price })), offerts, vendus[stepId]);
+  const prixProduitChoisi = (avecMenu: boolean, type: string, ecart: number, seul: boolean): number => {
+    if (product?.isReward === true) return 0;
+    const prix = premierPrix(product.original_base_price, product.base_price, product.product?.price, product.price);
+    return venduRef.current
+      ? prixFormuleModifiee({ prix, avecMenu, type, ecart, seul, vendu: venduRef.current.prix, etaitSeul: etaitSeulRef.current })
+      : prixFormule({ prix, avecMenu, type, ecart, seul });
+  };
+
   const [currentStep, setCurrentStep] = useState(0);
   const [baseSteps, setBaseSteps] = useState<StepData[]>([]);
   const [allSubGroups, setAllSubGroups] = useState<any[]>([]);
@@ -332,7 +352,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         if (snap) {
           const applyCat = (c: any) => {
             categoryIsMenu = c.is_menu === true || String(c.is_menu).toLowerCase() === 'true';
-            categorySoloDiscount = Number(c.solo_discount_price) || 0;
+            categorySoloDiscount = ecartMenuSeul(c.solo_discount_price);
             categoryDefaultType = String(c.default_type || 'menu').toLowerCase().trim();
           };
           const byId = catId ? snap.categories.find((c: any) => String(c.id) === String(catId)) : null;
@@ -354,7 +374,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             .maybeSingle();
           if (catRes) {
             categoryIsMenu = catRes.is_menu === true || String(catRes.is_menu).toLowerCase() === 'true';
-            categorySoloDiscount = Number(catRes.solo_discount_price) || 0;
+            categorySoloDiscount = ecartMenuSeul(catRes.solo_discount_price);
             categoryDefaultType = String(catRes.default_type || 'menu').toLowerCase().trim();
           }
         }
@@ -371,7 +391,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
           
           if (catRes) {
             categoryIsMenu = catRes.is_menu === true || String(catRes.is_menu).toLowerCase() === 'true';
-            categorySoloDiscount = Number(catRes.solo_discount_price) || 0;
+            categorySoloDiscount = ecartMenuSeul(catRes.solo_discount_price);
             categoryDefaultType = String(catRes.default_type || 'menu').toLowerCase().trim();
           } else {
             const { data: fallbackCat } = await supabase
@@ -382,7 +402,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
               .maybeSingle();
             if (fallbackCat) {
               categoryIsMenu = fallbackCat.is_menu === true || String(fallbackCat.is_menu).toLowerCase() === 'true';
-              categorySoloDiscount = Number(fallbackCat.solo_discount_price) || 0;
+              categorySoloDiscount = ecartMenuSeul(fallbackCat.solo_discount_price);
               categoryDefaultType = String(fallbackCat.default_type || 'menu').toLowerCase().trim();
             }
           }
@@ -409,6 +429,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
           defaultTypeRef.current = effectiveDefType;
           setIsSoloMode(shouldBeSolo);
           isSoloModeRef.current = shouldBeSolo;
+          etaitSeulRef.current = shouldBeSolo;
         }
 
         const [baseRes, subProdRes, ingRes] = snap ? [
@@ -523,12 +544,11 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
                 .map((p: any, idx: number) => {
                   optionIds.add(String(p.id));
                   const entry = overrides[String(p.id)];
-                  const customPrice = typeof entry === 'object' && entry?.price !== undefined ? entry.price : (typeof entry === 'number' ? entry : null);
                   const customSortOrder = (typeof entry === 'object' && entry?.sort_order !== undefined && entry?.sort_order !== '') 
                     ? Number(entry.sort_order) 
                     : (p.sort_order ?? idx);
 
-                  const finalPrice = customPrice !== null ? Number(customPrice) : (p.price || 0);
+                  const finalPrice = prixProduitEnOption(entry, p);
 
                   return {
                     id: `dyn_${p.id}`,
@@ -563,9 +583,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
               return (a.name || '').localeCompare(b.name || '');
             });
 
-            const finalFreeChoices = rule.free_choices_count != null 
-              ? Number(rule.free_choices_count) 
-              : (rule.option_groups?.free_choices_count || 0);
+            const finalFreeChoices = choixOfferts(rule.free_choices_count, rule.option_groups?.free_choices_count);
 
             const maxChoices = rule.max_choices != null ? Number(rule.max_choices) : 1;
 
@@ -613,17 +631,39 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         if (formattedBaseSteps.length === 0 && !hasValidSubGroups && validIngredients.length === 0) {
             if (isMounted && !submittedRef.current) { 
                submittedRef.current = true;
-               onAddToCartRef.current(product, []); 
+               // Ligne déjà vendue dont les options ne sont plus à la carte : laissée telle quelle
+               if (!venduRef.current) onAddToCartRef.current(product, []); 
                onCloseRef.current(); 
             }
             return;
         }
 
         if (isMounted) {
-          setBaseSteps(formattedBaseSteps);
-          setAllSubGroups(subGroupsData);
           setIngredients(validIngredients);
           stepsApplied = true;
+
+          // Ligne déjà vendue : un choix en rupture ou retiré de la carte reste proposé sur cette ligne,
+          // sinon il disparaîtrait du ticket (et son prix avec) sans que personne ne l'ait enlevé
+          const factures = unParUn(extractAllChoicesFromSource(venduRef.current?.options || []))
+            .filter((o: any) => o && typeof o === 'object' && o.isSans !== true && o.is_sans !== true && !/^sans\s+/i.test(o.name || ''));
+          const perdus: string[] = [];
+          factures.forEach((o: any) => {
+            const connu = (l: any[]) => l.some((x: any) => cleChoix(x) === cleChoix(o) || normalizeStr(x.name) === normalizeStr(o.name)
+              || (x.original_product_id && String(x.original_product_id) === cleanId(o.id)));
+            if (formattedBaseSteps.some(st => connu(st.options)) || subGroupsData.some(g => connu(formatSubGroup(g).options))) return;
+            const etape = formattedBaseSteps.find(st => memeGroupe(st, o));
+            const rang = etape ? -1 : subGroupsData.findIndex(g => memeGroupe(formatSubGroup(g), o));
+            if (etape) {
+              etape.options = [...etape.options, { id: o.id, name: o.name, price: prixOption(o), group_name: etape.group_name, option_group_id: etape.option_group_id } as any];
+            } else if (rang >= 0) {
+              const g = subGroupsData[rang];
+              subGroupsData = subGroupsData.map((x, i) => i === rang
+                ? { ...g, sub_option_choices: [...(g.sub_option_choices || []), { id: o.id, name: o.name, price: prixOption(o), sort_order: 9999 }] } : x);
+            } else perdus.push(o.name);
+          });
+          if (perdus.length > 0) toast.error(`Plus à la carte : ${perdus.join(', ')}`);
+          setBaseSteps(formattedBaseSteps);
+          setAllSubGroups(subGroupsData);
 
           const allStepsToMatch = [
             ...formattedBaseSteps,
@@ -643,7 +683,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             (Array.isArray(product?.product?.options) && product.product.options.length > 0 ? product.product.options : null) ||
             [];
 
-          const flatCandidates = extractAllChoicesFromSource(singleSource);
+          const flatCandidates = unParUn(extractAllChoicesFromSource(singleSource));
           const reconstructed: Record<string, CustomizationOption[]> = {};
 
           flatCandidates.forEach(cand => {
@@ -689,19 +729,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
 
                 // 🟢 2. Autorise les choix identiques multiples (ex: 2x SLIDER BBQ BACON, 2x PINKY MAISON)
                 if (currentList.length < max && (!alreadySelected || canAddDuplicate)) {
-                  // 🟢 3. Si l'étape n'a pas de free_choices_count côté Caisse mais que la Borne l'a facturé 0 € (ex: Sliders inclus), on conserve le prix Borne
-                  let effectiveOptionPrice = matched.price;
-                  if ((step.free_choices_count || 0) === 0 && typeof cand === 'object') {
-                    const bornePrice = cand.effective_price ?? cand.unit_price ?? cand.price;
-                    if (bornePrice !== undefined && bornePrice !== null && !isNaN(Number(bornePrice))) {
-                      effectiveOptionPrice = Number(bornePrice);
-                    }
-                  }
-
-                  currentList.push({
-                    ...matched,
-                    price: effectiveOptionPrice
-                  });
+                  currentList.push({ ...matched });
                   break;
                 }
               }
@@ -715,6 +743,18 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
               }
             });
           }
+
+          // Prix déjà facturé de chaque choix, rangé par étape (même groupe d'abord)
+          const reste = [...factures];
+          const vendus: Record<string, ChoixFacture[]> = {};
+          allStepsToMatch.forEach(step => (reconstructed[step.id] || []).forEach(sel => {
+            const meme = (o: any) => cleChoix(o) === cleChoix(sel) || normalizeStr(o.name) === normalizeStr(sel.name);
+            let i = reste.findIndex(o => meme(o) && memeGroupe(step, o));
+            if (i < 0) i = reste.findIndex(meme);
+            if (i >= 0) (vendus[step.id] ||= []).push({ cle: cleChoix(sel), prix: prixOption(reste.splice(i, 1)[0]) });
+          }));
+          setChoixVendus(vendus);
+          choixVendusRef.current = vendus;
 
           setStepSelections(reconstructed);
 
@@ -912,15 +952,10 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             if (currentSolo && isStepHiddenInSolo(step)) return;
 
             const sels = latestSelections[step.id] || [];
-            const mappedSels = sels.map((opt, index) => ({ ...opt, originalIndex: index }));
-            const paidSels = mappedSels.filter(x => x.price > 0).sort((a,b) => a.price - b.price);
-            
-            for(let i = 0; i < Math.min(step.free_choices_count || 0, paidSels.length); i++) {
-                paidSels[i].price = 0;
-            }
+            const prixEtape = prixEtapeDe(step.id, sels, step.free_choices_count, choixVendusRef.current);
 
             sels.forEach((opt, optIndex) => {
-                const finalOptPrice = mappedSels[optIndex].price;
+                const finalOptPrice = prixEtape[optIndex];
                 const childrenToPush: any[] = [];
                 const cleanOptId = cleanId(opt.id); const optParentKey = parentKeyOfOption(opt);
 
@@ -930,12 +965,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
                         if (currentSolo && isStepHiddenInSolo(cg)) return;
                         const childSels = latestSelections[`sub_${cg.id}`] || [];
                         
-                        const mappedChild = childSels.map((cOpt, cIndex) => ({ ...cOpt, originalCIndex: cIndex }));
-                        const paidChild = mappedChild.filter(x => x.price > 0).sort((a,b) => a.price - b.price);
-                        
-                        for(let i = 0; i < Math.min(cg.free_choices_count || 0, paidChild.length); i++) {
-                            paidChild[i].price = 0;
-                        }
+                        const prixSousChoix = prixEtapeDe(`sub_${cg.id}`, childSels, cg.free_choices_count, choixVendusRef.current);
 
                         childSels.forEach((cOpt, cIndex) => {
                             const groupName = cOpt.group_name || cg.name || step.group_name;
@@ -943,7 +973,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
                                 id: cOpt.id, 
                                 name: cOpt.name, 
                                 option_name: cOpt.name, 
-                                price: mappedChild[cIndex].price, 
+                                price: prixSousChoix[cIndex], 
                                 step_order: stepIdx, 
                                 sort_order: optIndex, 
                                 group_name: groupName, 
@@ -994,9 +1024,9 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         }));
 
         const finalName = formatProductName(product.name, currentSolo, currentCatMenu);
-        const originalCatalogPrice = Number(product.original_base_price ?? product.base_price ?? product.product?.price ?? product.price ?? 0);
+        const originalCatalogPrice = premierPrix(product.original_base_price, product.base_price, product.product?.price, product.price);
         // Récompense fidélité : le produit (seul ou menu) est offert, seules les options payantes restent dues
-        const finalBasePrice = product?.isReward === true ? 0 : calculateBasePrice(originalCatalogPrice, currentSolo, currentDefType, currentDiscount);
+        const finalBasePrice = prixProduitChoisi(currentCatMenu, currentDefType, currentDiscount, currentSolo);
 
         const { options: _oldOpt, selectedOptions: _oldSelOpt, flatOptions: _oldFlatOpt, selectedSubOptions: _oldSubOpt, ...cleanProductBase } = product;
 
@@ -1004,6 +1034,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             ...cleanProductBase,
             name: finalName,
             price: finalBasePrice,
+            base_price: finalBasePrice,
             original_base_price: originalCatalogPrice,
             isSolo: currentSolo,
             is_solo: currentSolo,
@@ -1284,44 +1315,23 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
   }, [bubbleTick]);
 
   const total = useMemo(() => {
-    const originalCatalogPrice = Number(product.original_base_price ?? product.base_price ?? product.product?.price ?? product.price ?? 0);
-    const basePrice = product?.isReward === true ? 0 : calculateBasePrice(originalCatalogPrice, isSoloMode, defaultType, soloDiscount);
+    const basePrice = prixProduitChoisi(isCategoryMenu, defaultType, soloDiscount, isSoloMode);
     
-    let t = basePrice;
-    const parentOptionIds = new Set(allSubGroups.map(parentKeyOfGroup));
-
+    // Mêmes règles que l'ajout au ticket : le prix affiché est le prix facturé
+    const montants: number[] = [basePrice];
     activeSteps.forEach((step) => {
         if (step.isIngredientStep) return;
-
         const sels = stepSelections[step.id] || [];
-        let stepPrices: number[] = [];
-
+        montants.push(...prixEtapeDe(step.id, sels, step.free_choices_count, choixVendus));
         sels.forEach((opt) => {
-            const cleanOptId = cleanId(opt.id); const optParentKey = parentKeyOfOption(opt);
-            if (parentOptionIds.has(optParentKey)) {
-                stepPrices.push(opt.price || 0);
-                const childGroups = allSubGroups.filter(g => parentKeyOfGroup(g) === optParentKey);
-                childGroups.forEach(cg => {
-                    if (isSoloMode && isStepHiddenInSolo(cg)) return;
-                    const childSels = stepSelections[`sub_${cg.id}`] || [];
-                    const subFreeCount = cg.free_choices_count || 0;
-                    const subPrices = childSels.map(cOpt => cOpt.price || 0).filter(p => p > 0);
-                    subPrices.sort((a, b) => a - b);
-                    const paidSubPrices = subPrices.slice(subFreeCount);
-                    t += paidSubPrices.reduce((sum, p) => sum + p, 0);
-                });
-            } else {
-                stepPrices.push(opt.price || 0);
-            }
+            allSubGroups.filter(g => parentKeyOfGroup(g) === parentKeyOfOption(opt)).forEach(cg => {
+                if (isSoloMode && isStepHiddenInSolo(cg)) return;
+                montants.push(...prixEtapeDe(`sub_${cg.id}`, stepSelections[`sub_${cg.id}`] || [], cg.free_choices_count, choixVendus));
+            });
         });
-
-        const freeCount = step.free_choices_count || 0;
-        const paidPrices = stepPrices.filter(p => p > 0).sort((a, b) => a - b);
-        const remainingPaidPrices = paidPrices.slice(freeCount);
-        t += remainingPaidPrices.reduce((sum, p) => sum + p, 0);
     });
-    return t;
-  }, [product.price, product.base_price, product.original_base_price, stepSelections, allSubGroups, activeSteps, isSoloMode, defaultType, soloDiscount]);
+    return somme(montants);
+  }, [product.price, product.base_price, product.original_base_price, stepSelections, allSubGroups, activeSteps, isSoloMode, isCategoryMenu, defaultType, soloDiscount, choixVendus]);
 
   // Chargement terminé mais aucune étape à afficher et pas de choix Seul / Menu possible
   // (ex. erreur réseau) : on referme proprement au lieu de rester ouvert « invisible »,
