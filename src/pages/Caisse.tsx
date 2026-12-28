@@ -3347,7 +3347,7 @@ const Caisse = () => {
         <div className="w-[74px] flex flex-col items-center py-3 z-40 shadow-[-5px_0_15px_rgba(0,0,0,0.2)] flex-shrink-0 justify-between" style={{ backgroundColor: themeColors.secondary }}>
           <div className="flex flex-col gap-1.5 w-full px-2 items-center">
             
-            <button onClick={() => setIsDashboardOpen(true)} className={rightBarBtnClass} style={{ color: themeColors.primary }}><LayoutDashboard size={24} /></button>
+            <button onClick={() => setIsDashboardOpen(true)} title="Commandes" className={rightBarBtnClass} style={{ color: themeColors.primary }}><LayoutDashboard size={24} /></button>
             <button
               onClick={() => setIsOrderTrackerOpen(true)}
               className={`${rightBarBtnClass} relative`}
@@ -3382,13 +3382,13 @@ const Caisse = () => {
               </AnimatePresence>
             </button>
             <button onClick={() => setIsLoyaltyOpen(true)} className={rightBarBtnClass} style={{ color: loyaltyClient ? '#16a34a' : themeColors.primary }} title="Client fidèle" aria-label="Client fidèle"><Star size={24} fill={loyaltyClient ? 'currentColor' : 'none'} /></button>
-            <button onClick={() => setIsHistoryOpen(true)} className={rightBarBtnClass} style={{ color: themeColors.primary }}><History size={24} /></button>
+            <button onClick={() => setIsHistoryOpen(true)} title="Historique" className={rightBarBtnClass} style={{ color: themeColors.primary }}><History size={24} /></button>
             <button onClick={async () => { if (await requirePermission('tiroir')) { logAction('tiroir'); openCashDrawer(false); } }} className={rightBarBtnClass} style={{ color: themeColors.primary }} title="Ouvrir le tiroir caisse"><ArchiveRestore size={24} /></button>
             
             <button onClick={() => setIsCashSessionModalOpen(true)} className={rightBarBtnClass} style={{ color: themeColors.primary }} title="Gestion Caisse (Ticket X/Z)"><Calculator size={24} /></button>
             
             <button onClick={async () => { if (await requirePermission('stocks')) setIsStockOpen(true); }} className={rightBarBtnClass} style={{ color: themeColors.primary }} title="Gérer les stocks"><Package size={24} /></button>
-            <button onClick={async () => { if (await requirePermission('reglages')) setIsSettingsOpen(true); }} className={rightBarBtnClass} style={{ color: themeColors.primary }}><Settings size={24} /></button>
+            <button onClick={async () => { if (await requirePermission('reglages')) setIsSettingsOpen(true); }} title="Réglages" className={rightBarBtnClass} style={{ color: themeColors.primary }}><Settings size={24} /></button>
             <button onClick={() => openHelp()} className={rightBarBtnClass} style={{ color: themeColors.primary }} title="Aide" aria-label="Aide"><CircleHelp size={24} /></button>
           </div>
           
