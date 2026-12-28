@@ -83,7 +83,8 @@ interface Props {
   /** caisse | cuisine | rapports | livraison */
   role: string;
   savedName: string;
-  onSave: (name: string) => Promise<void> | void;
+  /** false = réglage refusé (rien n'est enregistré, le message est affiché par l'appelant) */
+  onSave: (name: string) => Promise<boolean | void> | boolean | void;
   /** Ce que fait l'automatique pour ce rôle, ex. « même que le ticket client » */
   autoHint?: string;
   /** Ticket de test du rôle (sinon un petit ticket « TEST CAISSE ») */
@@ -136,7 +137,7 @@ const TicketPrinterCard: React.FC<Props> = ({ title, role, savedName, onSave, au
 
   const save = async () => {
     const name = (manual.trim() || choice).trim();
-    await onSave(name);
+    if ((await onSave(name)) === false) return;
     setOpen(false);
     setManual('');
     toast.success(name ? `Imprimante « ${name} » choisie` : 'Imprimante automatique activée');

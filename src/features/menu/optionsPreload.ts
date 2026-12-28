@@ -29,11 +29,16 @@ let snapshot: OptionsSnapshot | null = null;
 let inFlight: { restoId: string; promise: Promise<void> } | null = null;
 
 const CHUNK = 150;
-const chunks = <T,>(arr: T[]): T[][] => {
+const chunks = <T,>(arr: T[], size = CHUNK): T[][] => {
   const out: T[][] = [];
-  for (let i = 0; i < arr.length; i += CHUNK) out.push(arr.slice(i, i + CHUNK));
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
   return out;
 };
+
+// La base coupe une réponse à 1000 lignes, sans erreur : une réponse pleine est donc peut-être incomplète
+const ROW_LIMIT = 1000;
+// Taille de paquet par lecture, réduite après une réponse pleine (les lectures suivantes passent du premier coup)
+const chunkSizes = new Map<string, number>();
 
 const groupBy = (rows: any[], key: (r: any) => any) => {
   const map = new Map<string, any[]>();
@@ -47,23 +52,51 @@ const groupBy = (rows: any[], key: (r: any) => any) => {
   return map;
 };
 
+// Un paquet d'identifiants. Réponse pleine : le paquet est relu en deux moitiés, jusqu'à tout avoir.
+// Aucune requête en plus tant que la première réponse suffit ; null si une lecture échoue.
+const fetchPart = async (table: string, select: string, column: string, part: (string | number)[], extra?: (q: any) => any): Promise<any[] | null> => {
+  let q = supabase.from(table).select(select).in(column, part);
+  if (extra) q = extra(q);
+  const { data, error } = await q;
+  if (error) return null;
+  if (!data || data.length < ROW_LIMIT) return data || [];
+  if (part.length < 2) return null;
+  const half = Math.ceil(part.length / 2);
+  const key = `${table}.${column}`;
+  chunkSizes.set(key, Math.min(chunkSizes.get(key) ?? CHUNK, half));
+  const [a, b] = await Promise.all([
+    fetchPart(table, select, column, part.slice(0, half), extra),
+    fetchPart(table, select, column, part.slice(half), extra),
+  ]);
+  return a && b ? [...a, ...b] : null;
+};
+
 // Requête « IN » découpée en morceaux ; renvoie null si une partie échoue (cache alors abandonné)
 const fetchIn = async (table: string, select: string, column: string, ids: (string | number)[], extra?: (q: any) => any) => {
   if (ids.length === 0) return [];
-  const results = await Promise.all(chunks(ids).map(part => {
-    let q = supabase.from(table).select(select).in(column, part);
-    if (extra) q = extra(q);
-    return q;
-  }));
-  if (results.some(r => r.error)) return null;
-  return results.flatMap(r => r.data || []);
+  const results = await Promise.all(chunks(ids, chunkSizes.get(`${table}.${column}`)).map(part => fetchPart(table, select, column, part, extra)));
+  if (results.some(r => !r)) return null;
+  return results.flatMap(r => r || []);
+};
+
+// Lecture de tout un restaurant. Réponse pleine : tout est relu par pages triées, jusqu'à la dernière.
+const readAll = async (build: () => any): Promise<{ data: any[] | null; error: any }> => {
+  const first = await build();
+  if (first.error || !first.data || first.data.length < ROW_LIMIT) return first;
+  const rows: any[] = [];
+  for (let from = 0; ; from += ROW_LIMIT) {
+    const { data, error } = await build().order('id').range(from, from + ROW_LIMIT - 1);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < ROW_LIMIT) return { data: rows, error: null };
+  }
 };
 
 const loadSnapshot = async (restoId: string) => {
   const [prodRes, catRes, importRes] = await Promise.all([
-    supabase.from('product').select('id, name, price, image, description, is_available, sort_order, category, subcategory_id').eq('restaurant_id', restoId),
-    supabase.from('categories').select('id, name, is_menu, solo_discount_price, default_type').eq('restaurant_id', restoId),
-    supabase.from('sub_option_groups').select(SUB_GROUPS_SELECT).eq('restaurant_id', restoId).not('import_product_id', 'is', null),
+    readAll(() => supabase.from('product').select('id, name, price, image, description, is_available, sort_order, category, subcategory_id').eq('restaurant_id', restoId)),
+    readAll(() => supabase.from('categories').select('id, name, is_menu, solo_discount_price, default_type').eq('restaurant_id', restoId)),
+    readAll(() => supabase.from('sub_option_groups').select(SUB_GROUPS_SELECT).eq('restaurant_id', restoId).not('import_product_id', 'is', null)),
   ]);
   if (prodRes.error || catRes.error || importRes.error) return;
 

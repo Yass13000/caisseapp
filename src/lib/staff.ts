@@ -5,6 +5,7 @@
 // qu'aucune copie locale n'existe), la caisse marche exactement comme avant :
 // le code d'accès actuel (pos_pin) ouvre la caisse avec tous les droits.
 import { useSyncExternalStore } from 'react';
+import { toast } from 'sonner';
 import { supabase, getActiveRestaurantId } from '@/lib/supabaseClient';
 
 export type PermissionKey =
@@ -20,7 +21,7 @@ export const PERMISSIONS: { key: PermissionKey; label: string }[] = [
   { key: 'caisse', label: 'Ouvrir la caisse / ticket X' },
   { key: 'z', label: 'Faire le Z' },
   { key: 'stocks', label: 'Stocks' },
-  { key: 'dispatch', label: 'Dispatch livraisons' },
+  { key: 'dispatch', label: 'Livraisons' },
   { key: 'reglages', label: 'Réglages' },
   { key: 'profils', label: 'Gérer les profils' },
 ];
@@ -139,12 +140,17 @@ const writeStaffCache = (state: StaffState) => {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(state)); } catch { /* sans effet */ }
 };
 
+const staffNotInstalled = new Set<string>();
+
 /** Recharge les profils depuis Supabase. En cas d'échec (hors ligne, script non installé) : la copie locale est gardée. */
 export const refreshStaff = async (restaurantId: string | null | undefined): Promise<StaffState | null> => {
   if (!restaurantId) return null;
   try {
     const { data, error } = await supabase.rpc('pos_staff_list', { p_restaurant_id: restaurantId });
+    // Profils non installés sur ce restaurant : rien à attendre du serveur, le code d'accès marche comme avant
+    if (error?.code === 'PGRST202') staffNotInstalled.add(restaurantId);
     if (error || !data) return readStaffCache(restaurantId);
+    staffNotInstalled.delete(restaurantId);
     const state: StaffState = {
       restaurantId,
       staff: Array.isArray(data.staff) ? data.staff : [],
@@ -200,19 +206,98 @@ const rememberOffline = (restaurantId: string, id: string, pin: string) => {
   } catch { /* sans effet */ }
 };
 
-/**
- * Reconnaissance immédiate, sans réseau : code d'accès de la caisse (profil Standard,
- * sauf s'il a été supprimé), puis profils déjà connectés sur cet appareil. Null sinon.
- */
-export const resolvePin = (pin: string, masterPin: string, restaurantId: string | null | undefined): CurrentUser | null => {
-  const cache = readStaffCache(restaurantId);
-  if (!cache?.masterCodeDisabled && pin === String(masterPin)) return STANDARD_USER;
-  if (!restaurantId) return null;
+// Code changé ou profil désactivé (réponse du serveur) : l'empreinte gardée ici pour ce code est effacée.
+// keepId : le profil à qui le serveur vient d'attribuer ce code.
+const forgetOffline = (restaurantId: string, pin: string, keepId?: string) => {
+  try {
+    const all = JSON.parse(localStorage.getItem(OFFLINE_KEY) || '{}') || {};
+    const known = all[restaurantId] || {};
+    let changed = false;
+    Object.keys(known).forEach(id => {
+      if (id !== keepId && known[id] === offlineHash(id, pin)) { delete known[id]; changed = true; }
+    });
+    if (!changed) return;
+    all[restaurantId] = known;
+    localStorage.setItem(OFFLINE_KEY, JSON.stringify(all));
+  } catch { /* sans effet */ }
+};
+
+/** Profil déjà connecté sur cet appareil avec ce code (empreinte locale). Sert seulement quand le serveur ne répond pas. */
+const resolveOffline = (pin: string, restaurantId: string): CurrentUser | null => {
   const known = readOffline(restaurantId);
-  for (const p of cache?.staff || []) {
+  for (const p of readStaffCache(restaurantId)?.staff || []) {
     if (p.active && known[p.id] && known[p.id] === offlineHash(p.id, pin)) return toCurrentUser(p);
   }
   return null;
+};
+
+const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+
+// ── Limite d'essais douce (sur cet appareil) ─────────────────────────────────
+// 5 codes faux de suite : 30 s d'attente, puis 30 s après chaque nouveau code faux.
+// Un code juste remet tout à zéro. Jamais de blocage définitif : l'attente ne dépasse jamais 30 s.
+const TRIES_KEY = 'pos_pin_tries';
+const TRIES_FREE = 5;
+const TRIES_WAIT_MS = 30000;
+let pinTries: { n: number; until: number } = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem(TRIES_KEY) || 'null');
+    return { n: Number(v?.n) || 0, until: Number(v?.until) || 0 };
+  } catch {
+    return { n: 0, until: 0 };
+  }
+})();
+const savePinTries = () => {
+  try { localStorage.setItem(TRIES_KEY, JSON.stringify(pinTries)); } catch { /* sans effet */ }
+};
+
+/** Secondes à attendre avant un nouvel essai de code (0 = aucun). */
+export const pinWaitSeconds = (): number => {
+  const left = pinTries.until - Date.now();
+  // Heure de l'appareil modifiée : jamais plus que l'attente prévue
+  if (left <= 0 || left > TRIES_WAIT_MS) return 0;
+  return Math.ceil(left / 1000);
+};
+export const pinWaitMessage = () => `Trop d'essais : attendez ${pinWaitSeconds()} s`;
+
+/** Note un essai de code : juste (remise à zéro) ou faux (attente à partir du 5e de suite). */
+export const notePinResult = (ok: boolean) => {
+  if (ok) {
+    if (pinTries.n || pinTries.until) { pinTries = { n: 0, until: 0 }; savePinTries(); }
+    return;
+  }
+  const n = pinTries.n + 1;
+  pinTries = { n, until: n >= TRIES_FREE ? Date.now() + TRIES_WAIT_MS : 0 };
+  savePinTries();
+};
+
+/**
+ * Reconnaissance immédiate, sans réseau : code d'accès de la caisse (profil Standard,
+ * sauf s'il a été supprimé), puis, HORS LIGNE seulement, profils déjà connectés sur cet appareil.
+ * Avec internet, un code personnel est toujours vérifié par le serveur (loginStaffOnline) : null ici.
+ * selfCount : l'appelant note lui-même l'essai (notePinResult) et affiche l'attente.
+ */
+export const resolvePin = (pin: string, masterPin: string, restaurantId: string | null | undefined, selfCount = false): CurrentUser | null => {
+  // L'appelant passe ensuite par loginStaffOnline (même test que dans Caisse.tsx et PermissionGate)
+  const serverNext = !!restaurantId && isOnline();
+  if (pinWaitSeconds() > 0) {
+    if (!selfCount && !serverNext) toast.error(pinWaitMessage(), { id: 'pos-pin-wait' });
+    return null;
+  }
+  const cache = readStaffCache(restaurantId);
+  if (!cache?.masterCodeDisabled && pin === String(masterPin)) {
+    // Sans copie locale de la liste, on ne sait pas si le profil Standard a été supprimé :
+    // avec internet, le serveur le dit d'abord (loginStaffOnline). Hors ligne : comme avant.
+    if (cache || !serverNext || staffNotInstalled.has(restaurantId as string)) {
+      if (!selfCount) notePinResult(true);
+      return STANDARD_USER;
+    }
+    return null;
+  }
+  if (serverNext) return null;
+  const user = restaurantId ? resolveOffline(pin, restaurantId) : null;
+  if (!selfCount) notePinResult(!!user);
+  return user;
 };
 
 /** Ce code est-il celui d'un profil déjà connecté sur cet appareil ? (contrôle local, sans réseau) */
@@ -222,19 +307,61 @@ export const isPinKnownLocally = (pin: string, restaurantId: string | null | und
   return Object.keys(known).some(id => known[id] === offlineHash(id, pin));
 };
 
-/** Vérification par le serveur (limite d'essais côté serveur). Renvoie le profil, null si code inconnu. */
+// Le serveur a 2,2 s pour répondre : au-delà, l'empreinte locale décide, pour ne jamais bloquer la caisse
+// (les appelants abandonnent à 3 s).
+const SERVER_WAIT_MS = 2200;
+const SERVER_SILENT = { silent: true } as const;
+const withinMs = <T,>(work: PromiseLike<T>, ms: number): Promise<T | typeof SERVER_SILENT> =>
+  Promise.race([
+    Promise.resolve(work),
+    new Promise<typeof SERVER_SILENT>(r => setTimeout(() => r(SERVER_SILENT), Math.max(0, ms))),
+  ]);
+
+/**
+ * Vérification par le serveur (limite d'essais côté serveur) : avec internet, c'est lui qui fait foi.
+ * Renvoie le profil, null si code inconnu. Serveur muet ou en erreur : empreinte locale, comme hors ligne.
+ */
 export const loginStaffOnline = async (
-  pin: string, restaurantId: string | null | undefined
-): Promise<{ user: CurrentUser | null; error?: string }> => {
+  pin: string, restaurantId: string | null | undefined, selfCount = false
+): Promise<{ user: CurrentUser | null; error?: string; /** code inconnu ici, non vérifié par le serveur */ unchecked?: boolean }> => {
   if (!restaurantId) return { user: null };
+  if (pinWaitSeconds() > 0) return { user: null, error: pinWaitMessage() };
+  const done = (user: CurrentUser | null, error?: string, count = true) => {
+    if (!selfCount && (user || count)) notePinResult(!!user);
+    return { user, error: user ? undefined : error, unchecked: !user && !count };
+  };
+  // Serveur muet : un code inconnu ici n'est pas compté comme faux (personne ne l'a vérifié)
+  const local = (refusal?: string) => {
+    const user = resolveOffline(pin, restaurantId);
+    return done(user, refusal || 'Vérification impossible : réessayez', !!refusal);
+  };
+  const deadline = Date.now() + SERVER_WAIT_MS;
   try {
-    const { data, error } = await supabase.rpc('pos_staff_login', { p_restaurant_id: restaurantId, p_pin: pin });
-    if (error) return { user: null, error: error.code === 'PGRST202' ? undefined : error.message };
-    if (!data || !data.id) return { user: null };
+    // Code d'accès sans copie locale de la liste : le serveur dit si le profil Standard existe encore
+    if (pin === getMasterPin() && !readStaffCache(restaurantId)) {
+      const state = await withinMs(refreshStaff(restaurantId), SERVER_WAIT_MS);
+      const disabled = state && !('silent' in state) && state.masterCodeDisabled === true;
+      if (!disabled) return done(STANDARD_USER);
+    }
+    const res = await withinMs(supabase.rpc('pos_staff_login', { p_restaurant_id: restaurantId, p_pin: pin }), deadline - Date.now());
+    if ('silent' in res) return local();
+    const { data, error } = res;
+    if (error) {
+      // Fonction absente : pas de profils sur ce restaurant, comme avant
+      if (error.code === 'PGRST202') return done(null);
+      // Refus du serveur (trop d'essais) ou serveur injoignable : l'empreinte locale décide
+      return local(error.code === 'P0001' ? error.message : undefined);
+    }
+    if (!data || !data.id) {
+      // Réponse du serveur : ce code n'est plus celui de personne
+      forgetOffline(restaurantId, pin);
+      return done(null);
+    }
+    forgetOffline(restaurantId, pin, data.id);
     rememberOffline(restaurantId, data.id, pin);
-    return { user: toCurrentUser(data as StaffProfile) };
+    return done(toCurrentUser(data as StaffProfile));
   } catch {
-    return { user: null };
+    return local();
   }
 };
 
@@ -267,7 +394,7 @@ export const can = (perm: PermissionKey): boolean => {
 
 const rpcError = (error: any, fallback: string) =>
   new Error(error?.code === 'PGRST202'
-    ? "Profils pas encore installés dans Supabase (docs/utilisateurs-caisse.sql)"
+    ? "Profils non installés sur ce restaurant"
     : (String(error?.message || '') || fallback));
 
 export interface StaffDraft {

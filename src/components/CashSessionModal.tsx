@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID, getActiveRestaurantId } from '@/lib/supabaseClient';
@@ -64,6 +64,22 @@ const CashSessionModal = ({
   const [sessionReport, setSessionReport] = useState<any>(null);
   const [countedCashStr, setCountedCashStr] = useState('');
   const [isClosingConfirm, setIsClosingConfirm] = useState(false);
+  // Message affiché DANS la fenêtre (les messages volants passent sous le voile et ne durent que 0,8 s) :
+  // il reste jusqu'au prochain geste
+  const [notice, setNotice] = useState<{ tone: 'warn' | 'danger' | 'ok'; text: string } | null>(null);
+  // Tickets restés sur cette caisse : prévenu une fois, le second appui clôture sans eux
+  const [offlineAck, setOfflineAck] = useState(false);
+  // Caisse clôturée : le Z reste à l'écran (imprimé ou non) tant que la caissière n'a pas fermé,
+  // car il ne peut plus être ressorti ensuite
+  const [closedZ, setClosedZ] = useState<null | { payload: any; printed: boolean; reason: string; printing: boolean }>(null);
+  const closedRef = useRef(false);
+  const closedToldRef = useRef(false);
+  const onSessionClosedRef = useRef(onSessionClosed);
+  onSessionClosedRef.current = onSessionClosed;
+  // Fenêtre retirée autrement que par « Fermer » : la caisse apprend quand même la clôture
+  useEffect(() => () => {
+    if (closedRef.current && !closedToldRef.current) { closedToldRef.current = true; try { onSessionClosedRef.current(); } catch { /* sans effet */ } }
+  }, []);
 
   // 1. Récupération robuste des données de la session
   const fetchSessionReportData = async (sessionId: string, opts: { keepCounted?: boolean; silent?: boolean } = {}): Promise<any | null> => {
@@ -130,7 +146,7 @@ const CashSessionModal = ({
       let refundCount = 0, refundTotal = 0, correctionCount = 0;
       try {
         const [refunds, corrections] = await Promise.all([
-          supabase.from('orders').select('refund_amount').eq('session_id', sessionId).eq('status', 'Annulée').eq('payment_status', 'refunded'),
+          fetchAllRows(() => supabase.from('orders').select('refund_amount').eq('session_id', sessionId).eq('status', 'Annulée').eq('payment_status', 'refunded')),
           supabase.from('orders').select('id', { count: 'exact', head: true }).eq('session_id', sessionId).not('corrected_at', 'is', null).neq('status', 'Annulée'),
         ]);
         if (!refunds.error && refunds.data) {
@@ -140,14 +156,16 @@ const CashSessionModal = ({
         if (!corrections.error) correctionCount = corrections.count || 0;
       } catch { /* sans effet sur le Z */ }
 
-      // Livraisons encore à régler (payées au livreur, pas encore validées) : rappel avant le Z
-      const { data: unpaidDeliveries } = await supabase
+      // Commandes de la session encore à régler : rappel avant le Z (une seule lecture).
+      // Livraisons (payées au livreur, pas encore validées) d'un côté, comptoir / borne / appli de l'autre.
+      const { data: unpaidRows } = await supabase
         .from('orders')
-        .select('order_number, total_price, payment_method')
+        .select('order_number, total_price, payment_method, order_type_id')
         .eq('session_id', sessionId)
         .eq('is_paid', false)
-        .eq('order_type_id', ORDER_TYPE_ID.LIVRAISON)
         .neq('status', 'Annulée');
+      const unpaidDeliveries = (unpaidRows || []).filter((o: any) => String(o.order_type_id || '') === ORDER_TYPE_ID.LIVRAISON);
+      const unpaidOrders = (unpaidRows || []).filter((o: any) => String(o.order_type_id || '') !== ORDER_TYPE_ID.LIVRAISON);
 
       let totalSales = 0;
       let totalCash = 0;
@@ -156,6 +174,9 @@ const CashSessionModal = ({
       let cardSalesBorne = 0;
       let cardSalesApp = 0;
       let totalTicketResto = 0;
+      // Moyen de paiement non reconnu : compté en espèces (règle inchangée), mais signalé à l'écran
+      let unknownPayCount = 0;
+      let unknownPayTotal = 0;
 
       (orders || []).forEach(o => {
         const amount = round2(o.total_price || 0);
@@ -190,6 +211,8 @@ const CashSessionModal = ({
           totalTicketResto = round2(totalTicketResto + amount);
         } else {
           totalCash = round2(totalCash + amount);
+          unknownPayCount += 1;
+          unknownPayTotal = round2(unknownPayTotal + amount);
         }
       });
 
@@ -225,6 +248,9 @@ const CashSessionModal = ({
         totalTicketResto,
         totalOrders: orders?.length || 0,
         unpaidDeliveries: unpaidDeliveries || [],
+        unpaidOrders,
+        unknownPayCount,
+        unknownPayTotal,
         openingFloat: openingFloatVal,
         expectedCash: expectedCashVal,
         staffBreakdown,
@@ -235,7 +261,8 @@ const CashSessionModal = ({
       };
 
       setSessionReport(reportObj);
-      if (!opts.keepCounted) setCountedCashStr(expectedCashVal.toFixed(2));
+      // Champ vide : les espèces se comptent, elles ne se recopient pas du montant attendu
+      if (!opts.keepCounted) setCountedCashStr('');
       return reportObj;
     } catch (err) {
       console.error("Erreur rapport caisse :", err);
@@ -253,10 +280,11 @@ const CashSessionModal = ({
   }, [currentSessionId]);
 
   // 2. Impression du Ticket X ou Z
-  const printReportTicket = async (reportPayload: any) => {
+  // Rend ce qui s'est vraiment passé : { ok, reason }
+  const printReportTicket = async (reportPayload: any): Promise<{ ok: boolean; reason: string }> => {
     if (!(window as any).electronAPI?.printReceipt) {
-      toast.info(`Impression non disponible sur navigateur web (${reportPayload.type})`);
-      return;
+      toast.info(`Ticket ${reportPayload.type} : impression indisponible ici`);
+      return { ok: false, reason: 'Impression indisponible sur cet appareil' };
     }
 
     const targetPrinter = getSecureSetting('imprimante_rapports', getSecureSetting('imprimante_caisse', undefined));
@@ -269,13 +297,37 @@ const CashSessionModal = ({
 
       if (res?.success) {
         toast.success(`Ticket ${reportPayload.type} imprimé !`);
+        return { ok: true, reason: '' };
       } else {
         toast.error(`Erreur d'impression : ${res?.error || 'Inconnue'}`);
+        return { ok: false, reason: String(res?.error || 'Imprimante sans réponse') };
       }
     } catch (e) {
       console.error("Crash impression ticket :", e);
       toast.error("Échec de communication avec l'imprimante");
+      return { ok: false, reason: 'Imprimante injoignable' };
     }
+  };
+
+  // Ticket X : le résultat reste écrit dans la fenêtre
+  const printXTicket = async () => {
+    setNotice(null);
+    const res = await printReportTicket({ ...sessionReport, type: 'X' });
+    setNotice(res.ok ? { tone: 'ok', text: 'Ticket X envoyé à l\'imprimante' } : { tone: 'danger', text: `Ticket X non imprimé : ${res.reason}` });
+  };
+
+  // Z déjà clôturé, encore en mémoire : nouvelle sortie tant que la fenêtre est ouverte
+  const reprintZ = async () => {
+    if (!closedZ || closedZ.printing) return;
+    const payload = closedZ.payload;
+    setClosedZ({ payload, printed: closedZ.printed, reason: '', printing: true });
+    const res = await printReportTicket(payload);
+    setClosedZ({ payload, printed: res.ok, reason: res.reason, printing: false });
+  };
+
+  const finishClosed = () => {
+    if (!closedToldRef.current) { closedToldRef.current = true; onSessionClosed(); }
+    onClose(true);
   };
 
   // 3. Ouverture de Caisse
@@ -336,10 +388,12 @@ const CashSessionModal = ({
     if (!currentSessionId || !sessionReport) return;
 
     const actualCashCounted = round2(parseFloat(countedCashStr));
-    if (isNaN(actualCashCounted) || actualCashCounted < 0) {
+    if (String(countedCashStr).trim() === '' || isNaN(parseFloat(countedCashStr)) || actualCashCounted < 0) {
+      setNotice({ tone: 'danger', text: 'Saisissez les espèces comptées' });
       return toast.error("Veuillez saisir les espèces réelles comptées");
     }
 
+    setNotice(null);
     setIsProcessing(true);
     try {
       // Ventes restées sur cette caisse (coupure) : envoyées avant de clôturer, sinon elles sortent de ce Z
@@ -349,17 +403,24 @@ const CashSessionModal = ({
           const what = left
             ? `${left.count} ticket(s) pas encore envoyé(s)${left.total > 0 ? `, dont ${left.total.toFixed(2)} € encaissés` : ''}`
             : 'Tickets locaux illisibles';
-          if (!window.confirm(`${what}.\nIls ne seront pas dans ce Z.\n\nClôturer quand même ?`)) return;
+          // Prévenu dans la fenêtre ; le second appui clôture sans eux
+          if (!offlineAck) {
+            setOfflineAck(true);
+            setNotice({ tone: 'warn', text: `${what}. Ils ne seront pas dans ce Z. Touchez « Clôturer » pour continuer sans eux.` });
+            return;
+          }
         }
       }
       // Chiffres relus au moment de clôturer : une vente encaissée pendant que l'écran Z était
       // ouvert (autre caisse, livreur, synchro hors-ligne) ne doit pas sortir de tous les Z.
       const fresh = await fetchSessionReportData(currentSessionId, { keepCounted: true, silent: true });
       if (!fresh) {
+        setNotice({ tone: 'danger', text: 'Ventes illisibles : rien n\'a été clôturé. Réessayez.' });
         toast.error("Impossible de relire les ventes : clôture annulée, réessayez");
         return;
       }
       if (Math.abs(fresh.totalSales - sessionReport.totalSales) > 0.004 || Math.abs(fresh.expectedCash - sessionReport.expectedCash) > 0.004) {
+        setNotice({ tone: 'warn', text: `Ventes mises à jour : ${fresh.totalSales.toFixed(2).replace('.', ',')} €, espèces attendues ${fresh.expectedCash.toFixed(2).replace('.', ',')} €. Vérifiez le comptage, puis confirmez.` });
         toast.info(`Ventes mises à jour : ${fresh.totalSales.toFixed(2)} € — vérifiez le comptage puis clôturez`);
         return;
       }
@@ -424,14 +485,18 @@ const CashSessionModal = ({
         discrepancy
       };
 
-      // Impression automatique du ticket Z
-      await printReportTicket(finalZPayload);
+      // La caisse est clôturée en base. Le Z reste à l'écran avec le vrai résultat de l'impression
+      // et « Réimprimer » : la caisse (onSessionClosed) n'est prévenue qu'à la fermeture de cet écran.
+      closedRef.current = true;
+      setNotice(null);
+      setClosedZ({ payload: finalZPayload, printed: false, reason: '', printing: true });
 
-      toast.success("Caisse clôturée avec succès !");
-      onSessionClosed();
-      onClose(true);
+      // Impression automatique du ticket Z
+      const printed = await printReportTicket(finalZPayload);
+      setClosedZ({ payload: finalZPayload, printed: printed.ok, reason: printed.reason, printing: false });
     } catch (e) {
       console.error("Erreur clôture caisse :", e);
+      if (!closedRef.current) setNotice({ tone: 'danger', text: 'Clôture impossible : rien n\'a été clôturé. Réessayez.' });
       toast.error("Erreur lors de la clôture");
     } finally {
       setIsProcessing(false);
@@ -441,6 +506,8 @@ const CashSessionModal = ({
   const expectedCashTotal = sessionReport?.expectedCash || 0;
   const countedCashNum = round2(parseFloat(countedCashStr) || 0);
   const discrepancy = round2(countedCashNum - expectedCashTotal);
+  // Rien de saisi : pas d'écart à afficher, pas de clôture possible
+  const countedEmpty = String(countedCashStr).trim() === '' || isNaN(parseFloat(countedCashStr));
 
   // Affichage seulement : montants à la française (« 12,50 € »)
   const eur = (n: number) => `${(Number(n) || 0).toFixed(2).replace('.', ',')} €`;
@@ -448,6 +515,8 @@ const CashSessionModal = ({
   const iconProps = { size: 20, strokeWidth: 1.75, style: { color: 'var(--st-text-2)' } };
   const unpaid = sessionReport?.unpaidDeliveries || [];
   const unpaidTotal = unpaid.reduce((t: number, o: any) => t + (Number(o.total_price) || 0), 0);
+  const unpaidOther = sessionReport?.unpaidOrders || [];
+  const unpaidOtherTotal = unpaidOther.reduce((t: number, o: any) => t + (Number(o.total_price) || 0), 0);
   const staffRest = sessionReport?.staffBreakdown?.length
     ? Math.round((sessionReport.totalSales - sessionReport.staffBreakdown.reduce((t: number, st: any) => t + st.total, 0)) * 100) / 100
     : 0;
@@ -461,7 +530,7 @@ const CashSessionModal = ({
 
   return createPortal(
     <div
-      className="studio fixed inset-0 z-[999999] flex items-center justify-center p-6 select-none"
+      className="studio fixed inset-0 z-[999998] flex items-center justify-center p-6 select-none"
       style={{ background: 'rgba(0,0,0,0.72)' }}
     >
       <motion.div
@@ -469,7 +538,7 @@ const CashSessionModal = ({
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.98 }}
         transition={{ duration: 0.15, ease: 'easeOut' }}
-        className={`w-full ${currentSessionId ? 'max-w-[980px]' : 'max-w-[480px]'} max-h-[90vh] rounded-[28px] flex flex-col overflow-hidden`}
+        className={`w-full ${currentSessionId && !closedZ ? 'max-w-[980px]' : 'max-w-[480px]'} max-h-[90vh] rounded-[28px] flex flex-col overflow-hidden`}
         // Dans la fenêtre, cartes et champs prennent un cran plus clair que le fond
         style={{ background: '#161619', ['--st-card' as any]: '#202024', ['--st-raised' as any]: '#2A2A2F' }}
       >
@@ -477,16 +546,16 @@ const CashSessionModal = ({
         <div className="flex items-center justify-between gap-4 px-7 pt-6 pb-4 flex-shrink-0">
           <div className="min-w-0">
             <h2 className="text-[26px] font-bold tracking-[-0.02em] leading-tight">
-              {currentSessionId ? 'Journée de caisse' : 'Ouverture'}
+              {closedZ ? 'Caisse clôturée' : currentSessionId ? 'Journée de caisse' : 'Ouverture'}
             </h2>
-            {currentSessionId && sessionReport && (
+            {currentSessionId && sessionReport && !closedZ && (
               <p className="mt-1 text-[16px] truncate" style={{ color: 'var(--st-text-2)' }}>
                 Depuis {hhmm(sessionReport.openedAt)}{sessionReport.openedByName ? ` · ${sessionReport.openedByName}` : ''}
               </p>
             )}
           </div>
           <div className="flex items-center gap-3 flex-shrink-0">
-            <StudioStatus tone={currentSessionId ? 'ok' : 'idle'}>{currentSessionId ? 'En service' : 'Fermée'}</StudioStatus>
+            <StudioStatus tone={currentSessionId && !closedZ ? 'ok' : 'idle'}>{closedZ ? 'Clôturée' : currentSessionId ? 'En service' : 'Fermée'}</StudioStatus>
             <HelpButton
               section="journee"
               className="w-11 h-11 rounded-full flex items-center justify-center text-[18px] font-semibold active:scale-95 transition-transform duration-150 cursor-pointer"
@@ -494,7 +563,7 @@ const CashSessionModal = ({
             />
             <button
               type="button"
-              onClick={() => onClose(false)}
+              onClick={() => (closedZ ? finishClosed() : onClose(false))}
               aria-label="Fermer"
               className="w-11 h-11 rounded-full flex items-center justify-center active:scale-95 transition-transform duration-150 cursor-pointer"
               style={{ background: 'var(--st-raised)' }}
@@ -506,8 +575,40 @@ const CashSessionModal = ({
 
         <div className="flex-1 overflow-y-auto px-7 pb-6">
 
-          {/* CAS 1 : OUVERTURE DE CAISSE */}
-          {!currentSessionId ? (
+          {/* CAS 3 : CAISSE CLÔTURÉE, le Z reste là tant qu'on n'a pas fermé */}
+          {closedZ ? (
+            <div className="flex flex-col gap-5">
+              <div className="rounded-[22px] px-6 py-5 flex flex-col gap-3" style={{ background: 'var(--st-card)' }}>
+                <div>
+                  <span className="text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>Chiffre d'affaires</span>
+                  <div className="text-[44px] font-extrabold tracking-[-0.025em] leading-none mt-1.5 tabular-nums">{eur(closedZ.payload.totalSales)}</div>
+                </div>
+                <StudioStatus tone={closedZ.printing ? 'idle' : closedZ.printed ? 'ok' : 'danger'}>
+                  {closedZ.printing ? 'Impression…' : closedZ.printed ? 'Z envoyé à l\'imprimante' : 'Z non imprimé'}
+                </StudioStatus>
+                {!closedZ.printing && !closedZ.printed && closedZ.reason && <StudioNote tone="danger">{closedZ.reason}</StudioNote>}
+              </div>
+              <StudioCard>
+                <StudioRow label="Espèces attendues" value={eur(closedZ.payload.expectedCash)} />
+                <StudioRow label="Espèces comptées" value={eur(closedZ.payload.countedCash)} />
+                <StudioRow
+                  label="Écart"
+                  value={`${closedZ.payload.discrepancy > 0 ? '+' : ''}${eur(closedZ.payload.discrepancy)}`}
+                  tone={closedZ.payload.discrepancy === 0 ? 'ok' : closedZ.payload.discrepancy > 0 ? 'warn' : 'danger'}
+                />
+              </StudioCard>
+              <StudioNote tone={!closedZ.printing && !closedZ.printed ? 'warn' : undefined}>
+                Vérifiez que le Z est sorti : après « Fermer », il ne peut plus être imprimé
+              </StudioNote>
+              <div className="grid grid-cols-2 gap-3">
+                <StudioButton onClick={reprintZ} disabled={closedZ.printing} className="flex items-center justify-center gap-2.5">
+                  <Printer size={20} strokeWidth={1.75} />
+                  Réimprimer
+                </StudioButton>
+                <StudioButton variant="primary" onClick={finishClosed} disabled={closedZ.printing}>Fermer</StudioButton>
+              </div>
+            </div>
+          ) : !currentSessionId ? (
             <div className="flex flex-col gap-5">
               <div className="rounded-[22px] px-5 py-6 flex flex-col items-center gap-5" style={{ background: 'var(--st-card)' }}>
                 <span className="text-[13px] font-medium" style={{ color: 'var(--st-text-3)' }}>Fond de caisse</span>
@@ -555,7 +656,7 @@ const CashSessionModal = ({
                   </div>
                 </div>
                 <StudioButton
-                  onClick={async () => { if (await requirePermission('caisse')) printReportTicket({ ...sessionReport, type: 'X' }); }}
+                  onClick={async () => { if (await requirePermission('caisse')) printXTicket(); }}
                   className="flex items-center gap-2.5 flex-shrink-0"
                 >
                   <Printer size={20} strokeWidth={1.75} />
@@ -572,11 +673,26 @@ const CashSessionModal = ({
                     <StudioCard>
                       <StudioRow label={<IconLabel icon={Banknote}>Espèces</IconLabel>} value={eur(sessionReport.totalCash)} />
                       <StudioRow label={<IconLabel icon={CreditCard}>Carte</IconLabel>} value={eur(sessionReport.totalCard)} />
+                      {/* Détail déjà calculé (origine de la commande) : affichage seul, le total Carte ne change pas */}
+                      {(sessionReport.cardSalesBorne > 0 || sessionReport.cardSalesApp > 0) && ([
+                        ['Caisse', sessionReport.cardSalesCaisse],
+                        ['Borne', sessionReport.cardSalesBorne],
+                        ['Appli', sessionReport.cardSalesApp],
+                      ] as [string, number][]).filter(([, v]) => v > 0).map(([name, v]) => (
+                        <StudioRow key={name} label={<span className="pl-8" style={{ color: 'var(--st-text-2)' }}>{name}</span>} value={eur(v)} />
+                      ))}
                       {sessionReport.totalTicketResto > 0 && (
                         <StudioRow label={<IconLabel icon={Ticket}>Titres resto</IconLabel>} value={eur(sessionReport.totalTicketResto)} />
                       )}
                       <StudioRow label={<IconLabel icon={Wallet}>Fond de caisse</IconLabel>} value={eur(sessionReport.openingFloat)} />
                     </StudioCard>
+                    {sessionReport.unknownPayCount > 0 && (
+                      <div className="px-1 mt-3">
+                        <StudioNote tone="warn">
+                          {sessionReport.unknownPayCount} vente{sessionReport.unknownPayCount > 1 ? 's' : ''} sans moyen reconnu, comptée{sessionReport.unknownPayCount > 1 ? 's' : ''} en espèces · {eur(sessionReport.unknownPayTotal)}
+                        </StudioNote>
+                      </div>
+                    )}
                   </div>
 
                   {/* Ventes par profil utilisateur (seulement si des profils ont encaissé) */}
@@ -625,8 +741,8 @@ const CashSessionModal = ({
                       <h2 className="text-[22px] font-bold tracking-[-0.015em]">Clôture</h2>
                       <button
                         type="button"
-                        onClick={() => setCountedCashStr(expectedCashTotal.toFixed(2))}
-                        className="flex items-center gap-1.5 text-[13px] font-medium cursor-pointer active:scale-95 transition-transform duration-150"
+                        onClick={() => { setCountedCashStr(expectedCashTotal.toFixed(2)); setNotice(null); }}
+                        className="flex items-center gap-1.5 min-h-[44px] -mt-3 px-2 -mr-2 text-[13px] font-medium cursor-pointer active:scale-95 transition-transform duration-150"
                         style={{ color: 'var(--st-text-2)' }}
                       >
                         <RotateCcw size={14} strokeWidth={1.75} />
@@ -647,7 +763,7 @@ const CashSessionModal = ({
                               step="0.5"
                               inputMode="decimal"
                               value={countedCashStr}
-                              onChange={(e) => setCountedCashStr(e.target.value)}
+                              onChange={(e) => { setCountedCashStr(e.target.value); setNotice(null); }}
                               onFocus={(e) => e.target.select()}
                               className="w-32 h-12 px-4 rounded-[14px] text-right text-[18px] font-semibold outline-none tabular-nums"
                               style={{ background: 'var(--st-raised)', color: 'var(--st-text)', boxShadow: 'inset 0 0 0 1px var(--st-line)' }}
@@ -658,13 +774,13 @@ const CashSessionModal = ({
                       />
                       <StudioRow
                         label="Écart"
-                        trailing={
+                        trailing={countedEmpty ? undefined : (
                           <span className="text-[18px] font-semibold tabular-nums" style={{ color: discrepancy === 0 ? 'var(--st-text)' : discrepancy > 0 ? 'var(--st-warn)' : 'var(--st-danger)' }}>
                             {discrepancy > 0 ? '+' : ''}{eur(discrepancy)}
                           </span>
-                        }
-                        value={discrepancy === 0 ? 'Juste' : discrepancy > 0 ? 'Excédent' : 'Manquant'}
-                        tone={discrepancy === 0 ? 'ok' : discrepancy > 0 ? 'warn' : 'danger'}
+                        )}
+                        value={countedEmpty ? 'À compter' : discrepancy === 0 ? 'Juste' : discrepancy > 0 ? 'Excédent' : 'Manquant'}
+                        tone={countedEmpty ? 'idle' : discrepancy === 0 ? 'ok' : discrepancy > 0 ? 'warn' : 'danger'}
                       />
                     </StudioCard>
                   </div>
@@ -683,10 +799,27 @@ const CashSessionModal = ({
                     </div>
                   )}
 
+                  {/* Toutes les commandes de la session encore impayées (comptoir, borne, appli) : rappel, sans bloquer */}
+                  {unpaidOther.length > 0 && (
+                    <div className="rounded-[22px] px-5 py-4 flex items-start gap-3" style={{ background: 'var(--st-card)' }}>
+                      <Wallet size={20} strokeWidth={1.75} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--st-warn)' }} />
+                      <div className="min-w-0">
+                        <div className="text-[16px] font-medium">
+                          {unpaidOther.length} commande{unpaidOther.length > 1 ? 's' : ''} non payée{unpaidOther.length > 1 ? 's' : ''} · {eur(unpaidOtherTotal)}
+                        </div>
+                        <div className="text-[13px] font-medium mt-1" style={{ color: 'var(--st-text-3)' }}>
+                          Hors Z · {unpaidOther.slice(0, 12).map((o: any) => `#${o.order_number}`).join(', ')}{unpaidOther.length > 12 ? '…' : ''}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {notice && <div className="px-1"><StudioNote tone={notice.tone === 'ok' ? undefined : notice.tone}>{notice.text}</StudioNote></div>}
+
                   {!isClosingConfirm ? (
                     <StudioButton
                       variant="primary"
-                      onClick={async () => { if (await requirePermission('z')) setIsClosingConfirm(true); }}
+                      onClick={async () => { if (await requirePermission('z')) { setNotice(null); setIsClosingConfirm(true); } }}
                       className="w-full flex items-center justify-center gap-2.5"
                     >
                       <Lock size={18} strokeWidth={2} />
@@ -694,11 +827,11 @@ const CashSessionModal = ({
                     </StudioButton>
                   ) : (
                     <div className="flex flex-col gap-3">
-                      <StudioNote>Ferme la caisse et imprime le Z</StudioNote>
+                      <StudioNote tone={countedEmpty ? 'warn' : undefined}>{countedEmpty ? 'Saisissez les espèces comptées' : 'Ferme la caisse et imprime le Z'}</StudioNote>
                       <div className="grid grid-cols-2 gap-3">
-                        <StudioButton onClick={() => setIsClosingConfirm(false)}>Annuler</StudioButton>
-                        <StudioButton variant="danger" onClick={handleCloseSession} disabled={isProcessing}>
-                          {isProcessing ? 'Clôture…' : 'Confirmer'}
+                        <StudioButton onClick={() => { setIsClosingConfirm(false); setOfflineAck(false); setNotice(null); }}>Annuler</StudioButton>
+                        <StudioButton variant="danger" onClick={handleCloseSession} disabled={isProcessing || countedEmpty}>
+                          {isProcessing ? 'Clôture…' : offlineAck ? 'Clôturer' : 'Confirmer'}
                         </StudioButton>
                       </div>
                     </div>

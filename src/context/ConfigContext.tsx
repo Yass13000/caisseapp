@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { supabase } from '../lib/supabaseClient';
+import { supabase, getActiveRestaurantId } from '../lib/supabaseClient';
 
 interface AppConfig {
   logo: string | null;
@@ -42,8 +42,9 @@ export const ConfigProvider = ({ children }: { children: React.ReactNode }) => {
   });
 
   const fetchAndApplyTheme = useCallback(async () => {
-    // La correction est ici : on lit la bonne clé utilisée par votre borne
-    const restaurantId = localStorage.getItem('admin_override_restaurant_id');
+    // Le restaurant de la caisse (pos_restaurant_id), pas l'ancienne clé de la borne :
+    // restée d'une vieille installation, elle posait les couleurs d'un autre restaurant
+    const restaurantId = getActiveRestaurantId();
     
     if (!restaurantId) return;
 

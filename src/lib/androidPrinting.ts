@@ -311,11 +311,17 @@ const printReceipt = async (orderData: any, desiredPrinterName?: string): Promis
     }
     const printedGroups: string[] = [];
     const failedGroups: string[] = [];
+    // Nouvel essai après une imprimante en panne : les imprimantes déjà servies ne réimpriment pas leur part
+    const alreadyPrinted: string[] = Array.isArray(orderData.skipGroups) ? orderData.skipGroups.map(String) : [];
     for (const [key, g] of groups) {
+      if (alreadyPrinted.includes(key)) { printedGroups.push(key); continue; }
       const res = await printSingle({ ...orderData, items: g.items }, g.printerName, g.role).catch(() => ({ success: false }));
       (res.success ? printedGroups : failedGroups).push(key);
     }
-    return { success: failedGroups.length === 0, printedGroups, failedGroups };
+    return {
+      success: failedGroups.length === 0, printedGroups, failedGroups,
+      ...(failedGroups.length > 0 ? { error: `Bon non sorti sur : ${[...groups].filter(([k]) => failedGroups.includes(k)).map(([, g]) => g.printerName).join(', ')}` } : {}),
+    };
   }
 
   if (isKitchen && items.length === 0) return { success: true, message: 'SKIPPED_EMPTY_KITCHEN_ORDER' };

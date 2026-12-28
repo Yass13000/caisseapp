@@ -218,7 +218,7 @@ export const CartProvider = ({ children }: { children: React.ReactNode }) => {
         || RESTAURANT_ID;
 
       // 1. Récupération de la session active de caisse
-      let activeSessionId = orderDetails?.session_id || localStorage.getItem('pos_session_id') || null;
+      let activeSessionId = orderDetails?.session_id || null;
       if (!activeSessionId) {
         try {
           const { data: openSession } = await supabase

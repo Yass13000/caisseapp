@@ -14,7 +14,7 @@ import OrderArrivalSettings from '@/components/OrderArrivalSettings';
 import KioskManager from '@/components/KioskManager';
 import ApkUpdateRow from '@/components/ApkUpdateRow';
 import { pairedKiosks } from '@/lib/kioskRemote';
-import { can, isPinKnownLocally, readStaffCache } from '@/lib/staff';
+import { can, isPinKnownLocally, loginStaffOnline, readStaffCache } from '@/lib/staff';
 import { getActiveRestaurantId } from '@/lib/supabaseClient';
 import { isBorneKitchenPrintEnabled, setBorneKitchenPrintEnabled } from '@/lib/borneKitchenPrint';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
@@ -46,10 +46,32 @@ const getSecureSetting = (key: string, defaultValue: any) => {
   return local;
 };
 
-const setSecureSetting = (key: string, value: any) => {
-  localStorage.setItem(key, String(value));
-  if ((window as any).electronAPI?.setSetting) {
-    (window as any).electronAPI.setSetting(key, value);
+// Renvoie false quand la valeur n'est pas enregistrée : l'application (Windows, Android) la refuse,
+// ou le stockage du navigateur est indisponible. Rien n'est alors gardé nulle part.
+const setSecureSetting = (key: string, value: any): boolean => {
+  const api = (window as any).electronAPI;
+  if (api?.setSetting) {
+    let accepted: any;
+    try { accepted = api.setSetting(key, value); } catch { accepted = false; }
+    if (accepted === false) return false;
+  }
+  try { localStorage.setItem(key, String(value)); } catch { if (!api?.setSetting) return false; }
+  return true;
+};
+const REFUSED = 'Valeur refusée';
+
+// Lien du QR code : « monresto.fr » devient « https://monresto.fr » ; null si ce n'est pas un lien
+const cleanLink = (raw: string): string | null => {
+  const v = String(raw || '').trim();
+  if (!v) return '';
+  // Déjà un lien complet (https:, tel:, mailto:…) : gardé tel quel, même contrôle que l'application Windows
+  const full = /^[a-z][a-z0-9+-]*:/i.test(v);
+  const url = full ? v : `https://${v}`;
+  try {
+    const parsed = new URL(url);
+    return full || parsed.hostname.includes('.') ? url : null;
+  } catch {
+    return null;
   }
 };
 
@@ -70,7 +92,7 @@ const ROUTES = [
 const labelOf = (list: { value: string; label: string }[], v: string) => list.find(o => o.value === String(v))?.label || v;
 
 type ChoiceSheet = { title: string; options: { value: string; label: string; detail?: string }[]; value: string; onPick: (v: string) => void; footer?: React.ReactNode };
-type TextSheet = { title: string; value: string; multiline?: boolean; onSave: (v: string) => void };
+type TextSheet = { title: string; value: string; multiline?: boolean; onSave: (v: string) => boolean | void };
 
 // Vente en cours (panier non vide, paiement compris) : pas de mise à jour de l'appli
 const saleInProgress = (): string | null => {
@@ -111,6 +133,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
     : 'À jour';
   // Ancien exe Windows (sans mise à jour automatique) : nouvelle version à installer une fois
   const INSTALLER_URL = 'https://caisseapp.vercel.app/installer';
+  const INSTALLER_LABEL = INSTALLER_URL.replace(/^https?:\/\//, '');
   const eApi = (window as any).electronAPI;
   const needsNewExe = !!eApi && !eApi.appUpdate && eApi.platform !== 'android' && typeof eApi.getPrinters === 'function';
   const [installSheet, setInstallSheet] = useState(false);
@@ -157,7 +180,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   const [showFooterMessage, setShowFooterMessage] = useState(() => getSecureSetting('show_footer_message', 'true') !== 'false');
   const [footerMessage, setFooterMessage] = useState(() => getSecureSetting('footer_custom_message', 'Merci de votre visite !\nA bientôt.'));
   const [showQrCode, setShowQrCode] = useState(() => getSecureSetting('show_qr_code', 'false') === 'true');
-  const [qrCodeUrl, setQrCodeUrl] = useState(() => getSecureSetting('qr_code_custom_url', 'https://google.com'));
+  const [qrCodeUrl, setQrCodeUrl] = useState(() => getSecureSetting('qr_code_custom_url', ''));
 
   const [categoryRouting, setCategoryRouting] = useState<Record<string, string>>(() => {
     try {
@@ -259,6 +282,9 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   // --- Système ---
   const runSystem = (kind: 'close' | 'restart' | 'shutdown' | 'update') => {
     const api = (window as any).electronAPI;
+    // Jamais pendant une vente : mise à jour, redémarrage et extinction attendent la fin du ticket
+    const sale = kind === 'close' ? null : saleInProgress();
+    if (sale) { toast.error(sale); setSystemConfirm(null); return; }
     if (kind === 'update') { updateApi?.install(); setSystemConfirm(null); return; }
     const fn = kind === 'close' ? api?.closeApp : kind === 'restart' ? api?.restartPC : api?.shutdownPC;
     if (fn) fn();
@@ -286,7 +312,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
     const next = pinInput + d;
     setPinInput(next);
     if (next.length < 4) return;
-    setTimeout(() => {
+    setTimeout(async () => {
       if (pinStep === 'current') {
         if (next !== String(getSecureSetting('pos_pin', '1234'))) { toast.error('Code actuel incorrect'); setPinInput(''); return; }
         setPinStep('new'); setPinInput('');
@@ -295,8 +321,11 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
         setNewPinDraft(next); setPinStep('confirm'); setPinInput('');
       } else if (pinStep === 'confirm') {
         if (next !== newPinDraft) { toast.error('Les codes ne correspondent pas'); setPinStep('new'); setPinInput(''); setNewPinDraft(''); return; }
-        setSecureSetting('pos_pin', next);
-        toast.success('Code modifié');
+        // Profils créés sur une autre caisse : seul le serveur connaît leur code (sans réponse, le contrôle local suffit)
+        const taken = navigator.onLine ? (await loginStaffOnline(next, getActiveRestaurantId(), true)).user : null;
+        if (taken && !taken.isStandard) { toast.error("Ce code est déjà celui d'un profil"); setPinStep('new'); setPinInput(''); setNewPinDraft(''); return; }
+        if (setSecureSetting('pos_pin', next)) toast.success('Code modifié');
+        else toast.error('Code non modifié');
         setPinStep(null); setPinInput(''); setNewPinDraft('');
       }
     }, 120);
@@ -304,15 +333,25 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   const closePinSheet = () => { setPinStep(null); setPinInput(''); setNewPinDraft(''); };
 
   // --- Raccourcis d'édition ---
-  const save = (key: string, setter: (v: any) => void) => (v: string) => { setter(v); setSecureSetting(key, v); };
+  // L'écran ne change que si la valeur est vraiment enregistrée (false = refusée, message affiché)
+  const save = (key: string, setter: (v: any) => void) => (v: string): boolean => {
+    if (!setSecureSetting(key, v)) { toast.error(REFUSED); return false; }
+    setter(v);
+    return true;
+  };
   const toggle = (key: string, value: boolean, setter: (v: boolean) => void) => () => {
     const next = !value;
+    if (!setSecureSetting(key, next ? 'true' : 'false')) { toast.error(REFUSED); return; }
     setter(next);
-    setSecureSetting(key, next ? 'true' : 'false');
+  };
+  const saveQrLink = (raw: string): boolean => {
+    const link = cleanLink(raw);
+    if (link === null) { toast.error('Lien invalide'); return false; }
+    return save('qr_code_custom_url', setQrCodeUrl)(link);
   };
   const openChoice = (title: string, options: ChoiceSheet['options'], value: string, onPick: (v: string) => void, footer?: React.ReactNode) =>
     setChoiceSheet({ title, options, value: String(value), onPick, footer });
-  const openText = (title: string, value: string, onSave: (v: string) => void, multiline = false) => {
+  const openText = (title: string, value: string, onSave: (v: string) => boolean | void, multiline = false) => {
     setTextDraft(value || '');
     setTextSheet({ title, value, onSave, multiline });
   };
@@ -460,13 +499,13 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                     <PrinterCardsBoundary onError={() => setCardsFailed(true)}>
                       <StudioCard>
                         <TicketPrinterCard title="Ticket client" role="caisse" savedName={caissePrinter}
-                          onSave={(n) => { setCaissePrinter(n); setSecureSetting('imprimante_caisse', n); }} />
+                          onSave={(n) => save('imprimante_caisse', setCaissePrinter)(n)} />
                         <TicketPrinterCard title="Bon cuisine" role="cuisine" autoHint="même que le ticket client" savedName={kitchenPrinter}
-                          onSave={(n) => { setKitchenPrinter(n); setSecureSetting('imprimante_cuisine', n); }} />
+                          onSave={(n) => save('imprimante_cuisine', setKitchenPrinter)(n)} />
                         <TicketPrinterCard title="Rapports X / Z" role="rapports" autoHint="même que le ticket client" savedName={reportsPrinter}
-                          onSave={(n) => { setReportsPrinter(n); setSecureSetting('imprimante_rapports', n); }} />
+                          onSave={(n) => save('imprimante_rapports', setReportsPrinter)(n)} />
                         <TicketPrinterCard title="Livraison" role="livraison" autoHint="même que le ticket client" savedName={deliveryPrinter}
-                          onSave={(n) => { setDeliveryPrinter(n); setSecureSetting('imprimante_livraison', n); }} />
+                          onSave={(n) => save('imprimante_livraison', setDeliveryPrinter)(n)} />
                       </StudioCard>
                     </PrinterCardsBoundary>
                   ) : (
@@ -518,8 +557,8 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                     )}
                     <StudioRow label="QR code" toggle={{ checked: showQrCode, onChange: toggle('show_qr_code', showQrCode, setShowQrCode) }} />
                     {showQrCode && (
-                      <StudioRow label="Lien du QR code" value={String(qrCodeUrl || '').replace(/^https?:\/\//, '')}
-                        onClick={() => openText('Lien du QR code', qrCodeUrl, save('qr_code_custom_url', setQrCodeUrl))} />
+                      <StudioRow label="Lien du QR code" value={String(qrCodeUrl || '').replace(/^https?:\/\//, '') || 'À saisir'} tone={qrCodeUrl ? undefined : 'warn'}
+                        onClick={() => openText('Lien du QR code', qrCodeUrl, saveQrLink)} />
                     )}
                   </StudioCard>
                 </>
@@ -544,8 +583,8 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                             value={labelOf(ROUTES, categoryRouting[cat] || 'cuisine')}
                             onClick={() => openChoice(cat, ROUTES, categoryRouting[cat] || 'cuisine', (v) => {
                               const next = { ...categoryRouting, [cat]: v };
+                              if (!setSecureSetting('category_printer_routing', JSON.stringify(next))) { toast.error(REFUSED); return; }
                               setCategoryRouting(next);
-                              setSecureSetting('category_printer_routing', JSON.stringify(next));
                             })}
                           />
                         ))}
@@ -642,7 +681,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
           <StudioRow label="2. Ouvrir le fichier" value="Yaiba-Caisse-Setup" />
           <StudioRow label="3. Accepter « Oui »" value="Ancienne version retirée" />
         </StudioCard>
-        <StudioNote>Sinon, dans Chrome : caisseapp.vercel.app/installer</StudioNote>
+        <StudioNote>Sinon, dans Chrome : {INSTALLER_LABEL}</StudioNote>
       </StudioSheet>
 
       {/* Choix dans une liste */}
@@ -683,7 +722,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
         footer={
           <>
             <StudioButton onClick={() => setTextSheet(null)}>Annuler</StudioButton>
-            <StudioButton variant="primary" onClick={() => { textSheet?.onSave(textDraft); setTextSheet(null); toast.success('Enregistré'); }}>Enregistrer</StudioButton>
+            <StudioButton variant="primary" onClick={() => { if (textSheet?.onSave(textDraft) === false) return; setTextSheet(null); toast.success('Enregistré'); }}>Enregistrer</StudioButton>
           </>
         }
       >

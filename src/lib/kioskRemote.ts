@@ -9,6 +9,9 @@ import {
 } from '@/lib/kioskLink';
 import { LINK_KEY as KEY, refreshTrust, trustedDevices } from '@/lib/deviceTrust';
 
+/** Site d'administration qui lit les QR des appareils (une seule adresse pour toute la caisse) */
+export const ADMIN_URL = 'https://borne1313.vercel.app';
+
 const PAIRED = 'kiosk_link_kiosks';
 const ASK_MS = 8000;
 const OFFLINE_MS = 22000;

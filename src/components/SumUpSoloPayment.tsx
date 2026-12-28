@@ -37,11 +37,12 @@ type Phase =
 // Le Solo abandonne seul un paiement non présenté au bout d'environ 60 s (statut FAILED).
 const POLL_MS = 2000;
 const MAX_WAIT_MS = 4 * 60 * 1000;       // au-delà : résultat inconnu
-const NEVER_STARTED_MS = 75 * 1000;      // aucune transaction créée sur le TPE : rien n'a pu être débité
+const NEVER_STARTED_MS = 75 * 1000;      // aucune transaction créée sur le TPE : on arrête et on relit avant de conclure
 const CANCEL_GRACE_MS = 30 * 1000;       // après annulation, délai pour que SumUp donne le statut final
 // Annulé sur le TPE (croix rouge) : SumUp ne crée aucune transaction, le TPE revient juste au repos.
-// Une carte lue crée toujours une transaction : TPE au repos + aucune transaction = rien n'a été débité.
-const IDLE_WITHOUT_TX_MS = 6 * 1000;
+// Mais « aucune transaction » se lit aussi quand SumUp n'a pas répondu à la recherche : ce n'est PAS une preuve.
+// On n'affirme « aucun montant encaissé » que sur un statut final de SumUp (ou lookup = 'none' si le serveur le donne).
+const IDLE_WITHOUT_TX_MS = 15 * 1000;
 const LOST_CONNECTION_MS = 45 * 1000;
 
 const euros = (cents: number) => `${(cents / 100).toFixed(2).replace('.', ',')} €`;
@@ -52,9 +53,16 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
   const [detail, setDetail] = useState('');
   const [confirmManual, setConfirmManual] = useState(false);
 
+  const [checking, setChecking] = useState(false);
+  const [canVerify, setCanVerify] = useState(false);
+
   const runRef = useRef(0);          // chaque tentative a son numéro : une ancienne boucle s'arrête seule
   const cancelAtRef = useRef(0);
   const doneRef = useRef(false);
+  const txRef = useRef('');          // dernier paiement envoyé au TPE : relu avant tout nouveau débit
+  const provenRef = useRef(false);   // SumUp a donné un statut final d'échec pour txRef : rien n'a été débité
+  const cancelAcceptedRef = useRef(false); // le TPE attendait la carte et SumUp a pris l'annulation
+  const checkingRef = useRef(false);
 
   const finish = useCallback((outcome: SoloPaymentOutcome) => {
     if (doneRef.current) return;
@@ -63,43 +71,52 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
     onDone(outcome);
   }, [onDone]);
 
-  const start = useCallback(async () => {
+  // resumeTxId : reprend le suivi d'un paiement déjà envoyé (aucun nouveau débit)
+  const start = useCallback(async (resumeTxId?: string) => {
     const run = ++runRef.current;
     const alive = () => run === runRef.current && !doneRef.current;
     cancelAtRef.current = 0;
+    cancelAcceptedRef.current = false;
     setConfirmManual(false);
+    setCanVerify(false);
     setDetail('');
     setPhase('sending');
     setMessage('Envoi au TPE…');
 
-    let txId = '';
-    try {
-      const reference = `pos-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      const res = await startSoloCheckout(reader.id, amountCents, description, reference);
-      txId = res.client_transaction_id;
-    } catch (err) {
-      if (!alive()) return;
-      const e = err as SoloError;
-      if (e.network) {
-        // La demande est peut-être arrivée au TPE : on ne relance pas à l'aveugle
-        setPhase('unknown');
-        setMessage('Connexion perdue pendant l\'envoi');
-        setDetail('Regardez le TPE : s\'il demande la carte, laissez le client payer puis validez. Sinon, réessayez.');
-      } else {
-        setPhase('error');
-        setMessage('Le TPE n\'a pas pris le paiement');
-        setDetail(e.message);
+    let txId = typeof resumeTxId === 'string' ? resumeTxId : '';
+    if (!txId) {
+      try {
+        const reference = `pos-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const res = await startSoloCheckout(reader.id, amountCents, description, reference);
+        txId = res.client_transaction_id;
+      } catch (err) {
+        if (!alive()) return;
+        const e = err as SoloError;
+        if (e.network) {
+          // La demande est peut-être arrivée au TPE : on ne relance pas à l'aveugle
+          setPhase('unknown');
+          setMessage('Connexion perdue pendant l\'envoi');
+          setDetail('Regardez le TPE : s\'il demande la carte, laissez le client payer puis validez. Sinon, réessayez.');
+        } else {
+          setPhase('error');
+          setMessage('Le TPE n\'a pas pris le paiement');
+          setDetail(e.message);
+        }
+        return;
       }
-      return;
+      if (!alive()) return;
+      txRef.current = txId;
+      provenRef.current = false;
     }
     if (!alive()) return;
 
     setPhase('waiting');
-    setMessage('Présentez la carte sur le TPE');
+    setMessage(resumeTxId ? 'Paiement en cours sur le TPE' : 'Présentez la carte sur le TPE');
     const startedAt = Date.now();
     let failingSince = 0;
     let sawWaiting = false;   // le TPE a affiché le paiement (attente carte, code…)
     let idleSince = 0;        // depuis quand le TPE est revenu au repos sans transaction
+    let stopSent = false;     // paiement jamais démarré : arrêt envoyé au TPE, dernière lecture en cours
 
     while (alive()) {
       await new Promise((r) => setTimeout(r, POLL_MS));
@@ -114,8 +131,9 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
         if (!failingSince) failingSince = Date.now();
         if (Date.now() - failingSince > LOST_CONNECTION_MS) {
           setPhase('unknown');
+          setCanVerify(true);
           setMessage('Connexion perdue');
-          setDetail('Impossible de lire le résultat. Regardez le TPE : s\'il affiche « Paiement accepté », validez à la main.');
+          setDetail('Impossible de lire le résultat. Touchez Vérifier quand la connexion revient, ou regardez le TPE : s\'il affiche « Paiement accepté », validez à la main.');
           return;
         }
         setDetail('Connexion instable, nouvelle tentative…');
@@ -132,6 +150,8 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
         return;
       }
       if (status.result === 'failed' || status.result === 'cancelled') {
+        // Statut final donné par SumUp pour ce paiement : preuve que rien n'a été débité
+        provenRef.current = true;
         if (cancelAtRef.current) { finish({ ok: false }); return; }
         setPhase('declined');
         setMessage(status.result === 'failed' ? 'Paiement non abouti' : 'Paiement annulé sur le TPE');
@@ -140,26 +160,40 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
       }
 
       // Toujours en cours : seul le statut final de SumUp fait foi
+      // lookup : champ prévu côté serveur ('none' = SumUp répond « introuvable », 'error' = SumUp n'a pas répondu).
+      // Absent aujourd'hui : « aucune transaction » reste alors un doute, jamais une preuve.
+      const lookup = (status as { lookup?: string }).lookup;
       const hasTx = Boolean(status.transaction);
       const waiting = Boolean(status.reader.state && status.reader.state !== 'IDLE');
       if (waiting) { sawWaiting = true; idleSince = 0; }
-      else if (sawWaiting && !hasTx && status.reader.online) { if (!idleSince) idleSince = Date.now(); }
+      else if (sawWaiting && !hasTx && status.reader.online && lookup !== 'error') { if (!idleSince) idleSince = Date.now(); }
       // Paiement pris par le TPE : transaction créée, ou TPE en attente de carte / code
       const started = hasTx || waiting || sawWaiting;
 
-      // Annulé sur le TPE (ou délai du TPE) : revenu au repos sans aucune transaction
+      // Revenu au repos sans transaction visible : annulé sur le TPE, ou paiement que SumUp ne montre pas encore
       if (idleSince && Date.now() - idleSince > IDLE_WITHOUT_TX_MS) {
-        if (cancelAtRef.current) { finish({ ok: false }); return; }
-        setPhase('declined');
-        setMessage('Paiement annulé sur le TPE');
-        setDetail('Aucun montant n\'a été encaissé.');
+        // Annulation demandée par la caisse ET prise par le TPE qui attendait la carte : acquise
+        if (cancelAtRef.current && cancelAcceptedRef.current) { finish({ ok: false }); return; }
+        if (lookup === 'none') {
+          provenRef.current = true;
+          if (cancelAtRef.current) { finish({ ok: false }); return; }
+          setPhase('declined');
+          setMessage('Paiement annulé sur le TPE');
+          setDetail('Aucun montant n\'a été encaissé.');
+          return;
+        }
+        setPhase('unknown');
+        setCanVerify(true);
+        setMessage('Paiement à vérifier');
+        setDetail('Le TPE est revenu au repos et aucun paiement n\'a été trouvé. Regardez le TPE : s\'il affiche « Paiement accepté », validez à la main. Sinon, réessayez.');
         return;
       }
       if (cancelAtRef.current) {
-        // Sans transaction sur le TPE, rien n'a été débité : annulation acquise
-        if (!started && Date.now() - cancelAtRef.current > 8000) { finish({ ok: false }); return; }
+        // TPE joignable, jamais passé en attente de carte, aucune transaction : annulation acquise
+        if (!started && status.reader.online && lookup !== 'error' && Date.now() - cancelAtRef.current > 8000) { finish({ ok: false }); return; }
         if (Date.now() - cancelAtRef.current > CANCEL_GRACE_MS) {
           setPhase('unknown');
+          setCanVerify(true);
           setMessage('Annulation non confirmée');
           setDetail('Regardez le TPE : s\'il affiche « Paiement accepté », validez à la main. Sinon, choisissez un autre moyen.');
           return;
@@ -167,23 +201,95 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
         continue;
       }
 
-      setMessage(started ? 'Présentez la carte sur le TPE' : 'Envoi au TPE…');
+      setMessage(idleSince ? 'Lecture du résultat…' : started ? 'Présentez la carte sur le TPE' : 'Envoi au TPE…');
 
-      if (!started && Date.now() - startedAt > NEVER_STARTED_MS) {
-        terminateSoloCheckout(reader.id).catch(() => {});
-        setPhase('declined');
+      if (stopSent && !started) {
+        // Arrêt envoyé, puis une dernière lecture : toujours rien. Aucune preuve dans un sens ou dans l'autre.
+        setPhase('unknown');
+        setCanVerify(true);
         setMessage('Le TPE n\'a pas démarré le paiement');
-        setDetail('Aucun montant n\'a été encaissé. Vérifiez que le TPE est allumé et connecté.');
+        setDetail('Aucun paiement trouvé. Vérifiez que le TPE est allumé et connecté. S\'il affiche « Paiement accepté », validez à la main.');
         return;
+      }
+      if (!started && Date.now() - startedAt > NEVER_STARTED_MS) {
+        // On attend la fin de l'arrêt, puis on relit le statut une dernière fois avant de conclure
+        stopSent = true;
+        try { await terminateSoloCheckout(reader.id); } catch { /* la dernière lecture tranche */ }
+        continue;
       }
       if (Date.now() - startedAt > MAX_WAIT_MS) {
         setPhase('unknown');
+        setCanVerify(true);
         setMessage('Pas de réponse du TPE');
         setDetail('Regardez le TPE : s\'il affiche « Paiement accepté », validez à la main. Sinon, réessayez.');
         return;
       }
     }
   }, [reader.id, amountCents, description, finish]);
+
+  // Relit le dernier paiement envoyé au TPE. « Vérifier » : ne relance rien.
+  // « Réessayer » (thenRetry) : un nouveau débit ne part que si SumUp ne montre ni succès ni paiement en cours.
+  const checkPrevious = useCallback(async (thenRetry: boolean) => {
+    if (checkingRef.current || doneRef.current) return;
+    // Verrou tenu jusqu'à la fin du suivi lancé : deux appuis rapides n'envoient pas deux paiements
+    checkingRef.current = true;
+    const launch = (resumeTxId?: string) => { start(resumeTxId).finally(() => { checkingRef.current = false; }); };
+    const txId = txRef.current;
+    if (!txId || provenRef.current) {
+      if (thenRetry) launch(); else checkingRef.current = false;
+      return;
+    }
+    setChecking(true);
+    setConfirmManual(false);
+    setMessage('Lecture du paiement…');
+    setDetail('');
+    const run = runRef.current;
+    let status: Awaited<ReturnType<typeof getSoloStatus>> | null = null;
+    try { status = await getSoloStatus(reader.id, txId); } catch { status = null; }
+    if (doneRef.current || run !== runRef.current) { checkingRef.current = false; return; }
+    setChecking(false);
+
+    const lookup = status ? (status as { lookup?: string }).lookup : 'error';
+    if (status?.result === 'successful') {
+      setPhase('success');
+      setMessage('Paiement accepté');
+      setDetail('');
+      const code = status.transaction?.code || null;
+      setTimeout(() => finish({ ok: true, code }), 900);
+      return;
+    }
+    if (status && (status.result === 'failed' || status.result === 'cancelled')) {
+      provenRef.current = true;
+      if (thenRetry) { launch(); return; }
+      checkingRef.current = false;
+      setCanVerify(false);
+      setPhase('declined');
+      setMessage(status.result === 'failed' ? 'Paiement non abouti' : 'Paiement annulé sur le TPE');
+      setDetail('Aucun montant n\'a été encaissé.');
+      return;
+    }
+    if (status?.transaction) {
+      // Paiement toujours en cours chez SumUp : on reprend son suivi, sans rien renvoyer au TPE
+      launch(txId);
+      return;
+    }
+    if (!status || lookup === 'error') {
+      // Lecture impossible : aucun nouveau débit tant que le paiement précédent n'a pas pu être relu
+      checkingRef.current = false;
+      setPhase('unknown');
+      setCanVerify(true);
+      setMessage('Lecture impossible');
+      setDetail('Le paiement précédent n\'a pas pu être relu. Vérifiez la connexion, puis touchez Vérifier. Si le TPE affiche « Paiement accepté », validez à la main.');
+      return;
+    }
+    if (lookup === 'none') provenRef.current = true;
+    if (thenRetry) { launch(); return; }
+    checkingRef.current = false;
+    setPhase('unknown');
+    setCanVerify(true);
+    setMessage('Aucun paiement trouvé');
+    setDetail('SumUp ne montre aucun paiement pour l\'instant. Regardez le TPE : s\'il affiche « Paiement accepté », validez à la main. Sinon, réessayez.');
+  }, [reader.id, start, finish]);
 
   useEffect(() => {
     start();
@@ -196,10 +302,13 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
     setPhase('cancelling');
     setMessage('Annulation sur le TPE…');
     cancelAtRef.current = Date.now();
-    try { await terminateSoloCheckout(reader.id); } catch { /* la boucle de suivi conclut */ }
+    try {
+      const res = await terminateSoloCheckout(reader.id);
+      if (res?.accepted) cancelAcceptedRef.current = true;
+    } catch { /* la boucle de suivi conclut */ }
   };
 
-  const busy = phase === 'sending' || phase === 'waiting' || phase === 'cancelling';
+  const busy = phase === 'sending' || phase === 'waiting' || phase === 'cancelling' || checking;
   const Icon = phase === 'success' ? CheckCircle2
     : phase === 'declined' || phase === 'error' ? XCircle
     : phase === 'unknown' ? WifiOff
@@ -237,17 +346,29 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
 
           {(phase === 'declined' || phase === 'error' || phase === 'unknown') && !confirmManual && (
             <>
+              {phase === 'unknown' && canVerify && (
+                <button
+                  type="button"
+                  onClick={() => checkPrevious(false)}
+                  disabled={checking}
+                  className="h-14 rounded-2xl bg-blue-600 text-white font-black text-lg flex items-center justify-center gap-2 active:scale-[0.98] transition disabled:opacity-40"
+                >
+                  {checking ? <Loader2 className="h-5 w-5 animate-spin" /> : null} Vérifier
+                </button>
+              )}
               <button
                 type="button"
-                onClick={start}
-                className="h-14 rounded-2xl bg-blue-600 text-white font-black text-lg flex items-center justify-center gap-2 active:scale-[0.98] transition"
+                onClick={() => checkPrevious(true)}
+                disabled={checking}
+                className={`h-14 rounded-2xl font-black text-lg flex items-center justify-center gap-2 active:scale-[0.98] transition disabled:opacity-40 ${phase === 'unknown' && canVerify ? 'bg-white border-2 border-slate-200 text-slate-700' : 'bg-blue-600 text-white'}`}
               >
                 <RefreshCw className="h-5 w-5" /> Réessayer
               </button>
               <button
                 type="button"
                 onClick={() => finish({ ok: false })}
-                className="h-14 rounded-2xl bg-white border-2 border-slate-200 text-slate-700 font-black text-lg active:scale-[0.98] transition"
+                disabled={checking}
+                className="h-14 rounded-2xl bg-white border-2 border-slate-200 text-slate-700 font-black text-lg active:scale-[0.98] transition disabled:opacity-40"
               >
                 Autre moyen de paiement
               </button>
@@ -255,7 +376,8 @@ const SumUpSoloPayment = ({ reader, amountCents, description, onDone }: Props) =
                 <button
                   type="button"
                   onClick={() => setConfirmManual(true)}
-                  className="h-12 rounded-2xl text-amber-700 font-black text-sm underline underline-offset-4"
+                  disabled={checking}
+                  className="h-12 rounded-2xl text-amber-700 font-black text-sm underline underline-offset-4 disabled:opacity-40"
                 >
                   Le TPE affiche « Paiement accepté »
                 </button>

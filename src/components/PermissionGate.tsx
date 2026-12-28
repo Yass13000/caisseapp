@@ -7,6 +7,7 @@ import { Delete, ShieldAlert, X } from 'lucide-react';
 import { getActiveRestaurantId } from '@/lib/supabaseClient';
 import {
   can, getCurrentUser, getMasterPin, logAction, loginStaffOnline, permissionLabel, resolvePin,
+  notePinResult, pinWaitMessage, pinWaitSeconds,
   type CurrentUser, type PermissionKey,
 } from '@/lib/staff';
 
@@ -48,8 +49,9 @@ const PermissionGate: React.FC = () => {
   const req = useSyncExternalStore(subscribe, () => pending, () => pending);
   const [pin, setPin] = useState('');
   const [error, setError] = useState(false);
+  const [note, setNote] = useState('');
 
-  useEffect(() => { setPin(''); setError(false); }, [req]);
+  useEffect(() => { setPin(''); setError(false); setNote(''); }, [req]);
 
   useEffect(() => {
     if (!req || pin.length !== 4) return;
@@ -57,23 +59,36 @@ const PermissionGate: React.FC = () => {
     let resetTimer: ReturnType<typeof setTimeout> | null = null;
     (async () => {
       const restaurantId = getActiveRestaurantId();
-      // Sans réseau d'abord (code d'accès, profils déjà connectés ici), puis vérification serveur
-      let user = resolvePin(pin, getMasterPin(), restaurantId);
+      const refuse = (text: string) => {
+        setNote(text);
+        setError(true);
+        resetTimer = setTimeout(() => { setPin(''); setError(false); }, 500);
+      };
+      // Trop de codes faux : courte attente (jamais définitive)
+      if (pinWaitSeconds() > 0) { refuse(pinWaitMessage()); return; }
+      // Code d'accès, ou hors ligne profil déjà connecté ici ; avec internet, le serveur vérifie les codes personnels
+      let user = resolvePin(pin, getMasterPin(), restaurantId, true);
+      let why = '';
+      let unchecked = false;
       if (!user && navigator.onLine) {
         const res = await Promise.race([
-          loginStaffOnline(pin, restaurantId),
-          new Promise<{ user: null }>(r => setTimeout(() => r({ user: null }), 3000)),
+          loginStaffOnline(pin, restaurantId, true),
+          new Promise<{ user: null; error?: string; unchecked?: boolean }>(r => setTimeout(() => r({ user: null, error: 'Réseau lent : réessayez', unchecked: true }), 3000)),
         ]);
         user = res.user;
+        why = res.error || '';
+        unchecked = res.unchecked === true;
       }
       if (cancelled) return;
       if (user && (user.isStandard || user.permissions?.[req.perm] === true)) {
+        notePinResult(true);
         lastApproval = { perm: req.perm, by: user, at: Date.now() };
         logAction('autorisation', { details: { droit: permissionLabel(req.perm) }, approvedBy: user });
         finish(true);
       } else {
-        setError(true);
-        resetTimer = setTimeout(() => { setPin(''); setError(false); }, 500);
+        // Code faux, ou code juste sans ce droit : compté. Serveur muet : pas compté.
+        if (!unchecked) notePinResult(false);
+        refuse(pinWaitSeconds() > 0 ? pinWaitMessage() : (!user && why) || 'Code refusé');
       }
     })();
     return () => { cancelled = true; if (resetTimer) clearTimeout(resetTimer); };
@@ -82,12 +97,12 @@ const PermissionGate: React.FC = () => {
   if (!req) return null;
   const me = getCurrentUser();
   const btn = "w-16 h-16 bg-white hover:bg-gray-100 rounded-2xl text-secondary font-black text-2xl active:scale-90 transition-all shadow-sm border border-gray-100 flex items-center justify-center cursor-pointer";
-  const press = (d: string) => setPin(p => (p.length < 4 ? p + d : p));
+  const press = (d: string) => { setNote(''); setPin(p => (p.length < 4 ? p + d : p)); };
 
   return createPortal(
     <div className="fixed inset-0 z-[9999999] bg-black/50 backdrop-blur-sm flex items-center justify-center font-helvetica select-none" onClick={() => finish(false)}>
       <div className="relative bg-white p-6 rounded-[2rem] shadow-2xl flex flex-col items-center w-[320px]" onClick={e => e.stopPropagation()}>
-        <button onClick={() => finish(false)} className="absolute top-4 right-4 w-10 h-10 rounded-xl bg-gray-100 text-gray-500 flex items-center justify-center hover:bg-gray-200 cursor-pointer" aria-label="Annuler"><X size={20} /></button>
+        <button onClick={() => finish(false)} className="absolute top-4 right-4 w-11 h-11 rounded-xl bg-gray-100 text-gray-500 flex items-center justify-center hover:bg-gray-200 cursor-pointer" aria-label="Annuler"><X size={20} /></button>
         <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-500 flex items-center justify-center mb-3"><ShieldAlert size={28} /></div>
         <h2 className="text-secondary text-lg font-black uppercase tracking-wider text-center">Code d'un responsable</h2>
         <p className="text-gray-500 font-bold text-xs text-center mt-1 mb-5">
@@ -105,7 +120,7 @@ const PermissionGate: React.FC = () => {
           <button onClick={() => press('0')} className={btn}>0</button>
           <button onClick={() => setPin(p => p.slice(0, -1))} className="w-16 h-16 bg-red-50 hover:bg-red-100 text-red-500 rounded-2xl flex items-center justify-center active:scale-90 cursor-pointer" aria-label="Effacer"><Delete size={24} /></button>
         </div>
-        {error && <div className="mt-4 text-sm font-black text-red-500">Code refusé</div>}
+        {(error || note) && <div className="mt-4 text-sm font-black text-red-500 text-center">{note || 'Code refusé'}</div>}
       </div>
     </div>,
     document.body

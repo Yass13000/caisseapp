@@ -22,12 +22,13 @@ export const LoyaltyClientSheet: React.FC<Props> = ({ open, restoId, client, poi
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [canRetry, setCanRetry] = useState(false);
   const [choices, setChoices] = useState<RewardChoice[] | null>(null);
 
   const length = mode === 'code' ? 6 : 10;
 
   useEffect(() => {
-    if (!open) { setValue(''); setError(''); setBusy(false); }
+    if (!open) { setValue(''); setError(''); setCanRetry(false); setBusy(false); }
   }, [open]);
 
   useEffect(() => {
@@ -41,10 +42,12 @@ export const LoyaltyClientSheet: React.FC<Props> = ({ open, restoId, client, poi
   const search = async (q: string) => {
     setBusy(true);
     setError('');
-    const res = await findLoyaltyClient(q, restoId);
+    setCanRetry(false);
+    // Réseau coupé pendant la recherche : état d'erreur, jamais « introuvable »
+    const res = await findLoyaltyClient(q, restoId).catch(() => ({ error: 'Recherche impossible', retry: true } as Awaited<ReturnType<typeof findLoyaltyClient>>));
     setBusy(false);
     if (res.client) { onLink(res.client); setValue(''); }
-    else setError(res.error || 'Client introuvable');
+    else { setError(res.error || 'Client introuvable'); setCanRetry(res.retry === true); }
   };
 
   const onDigit = (d: string) => {
@@ -78,6 +81,7 @@ export const LoyaltyClientSheet: React.FC<Props> = ({ open, restoId, client, poi
         />
         {busy && <StudioNote>Recherche</StudioNote>}
         {error && <StudioNote tone="danger">{error}</StudioNote>}
+        {error && canRetry && !busy && <StudioButton onClick={() => search(value)}>Réessayer</StudioButton>}
       </StudioSheet>
     );
   }

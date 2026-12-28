@@ -12,6 +12,10 @@ import { toast } from 'sonner';
 import { scheduledMs } from '@/lib/orderGuards';
 import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { LiveDeliveryMap, type MapDriverItem } from '@/components/LiveDeliveryMap';
+import { CancelPaidOrderSheet } from '@/components/PaidOrderSheets';
+import { cancelBlockReason, fetchOpenSession, totalOf, euros } from '@/lib/paidOrderCorrection';
+import { requirePermission } from '@/components/PermissionGate';
+import { logAction, getCurrentUser } from '@/lib/staff';
 
 interface DriverProfile {
   id: string;
@@ -140,7 +144,7 @@ const defaultUnpaidChoice = (o: DeliveryOrder): 'cash' | 'card' => {
 };
 
 const PAY_BADGE: Record<PayKind, { label: string; cls: string }> = {
-  unpaid: { label: 'NON PAYÉ', cls: 'bg-red-600 text-white' },
+  unpaid: { label: 'Non payé', cls: 'bg-red-600 text-white' },
   cash: { label: 'ESP', cls: 'bg-amber-500 text-slate-950' },
   split: { label: 'MIXTE', cls: 'bg-amber-500/80 text-slate-950' },
   card: { label: 'CB', cls: 'bg-slate-700 text-slate-200' },
@@ -198,6 +202,9 @@ const Empty = ({ icon: Icon, label }: { icon: any; label: string }) => (
   </div>
 );
 
+// Zone de toucher portée à 44 px sans changer le dessin : surface invisible autour du bouton
+const TOUCH = "relative after:content-[''] after:absolute";
+
 const ColumnHeader = ({ cls, icon: Icon, label, count, children }: any) => (
   <div className="bg-[#161F30] px-3.5 h-12 border-b border-white/[0.08] flex items-center justify-between shrink-0 gap-2">
     <span className="text-xs font-black uppercase tracking-wider text-slate-100 flex items-center gap-2.5 min-w-0">
@@ -237,6 +244,13 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const [restaurantCoords, setRestaurantCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [now, setNow] = useState<number>(Date.now());
   const [loading, setLoading] = useState<boolean>(true);
+  // Lecture ratée : les listes précédentes restent à l'écran, avec « Réessayer »
+  const [loadError, setLoadError] = useState<boolean>(false);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  // Incident sur une commande déjà payée : annulation avec remboursement (même fenêtre que l'historique)
+  const [cancelPaidTarget, setCancelPaidTarget] = useState<any>(null);
+  const cancelBusyRef = useRef(false);
+  const [showReceivedPad, setShowReceivedPad] = useState<boolean>(false);
   const [receivedCashStr, setReceivedCashStr] = useState<string>('');
   const [unpaidChoice, setUnpaidChoice] = useState<Record<string, 'cash' | 'card'>>({});
   const [isSettling, setIsSettling] = useState(false);
@@ -377,6 +391,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   // ── CHARGEMENT ──
   const loadInitialData = useCallback(async () => {
     if (!activeRestoId) return;
+    setRefreshing(true);
     try {
       // Journée commerciale (bascule à 05h00, comme la numérotation des commandes) :
       // les clôtures de 22h-23h59 restent visibles et réimprimables après minuit.
@@ -420,6 +435,14 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           .order('ended_at', { ascending: false })
       ]);
 
+      // Livreurs ou commandes non lus : rien n'est vidé (sinon « Rien à assigner » alors que des courses attendent)
+      if (pRes.error || oRes.error) {
+        console.error('Erreur chargement Dispatch :', pRes.error || oRes.error);
+        setLoadError(true);
+        return;
+      }
+      setLoadError(false);
+
       if (rRes.data?.prep_time_delivery) {
         setDefaultPrepTime(Number(rRes.data.prep_time_delivery));
       }
@@ -460,11 +483,13 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
       setDrivers(mergeDriversAndLocations(allProfiles, lRes.data || []));
       setOrders(loadedOrders);
-      setPastShifts((shiftRes.data as DriverShiftHistory[]) || []);
+      if (!shiftRes.error) setPastShifts((shiftRes.data as DriverShiftHistory[]) || []);
     } catch (err) {
       console.error('Erreur chargement Dispatch :', err);
+      setLoadError(true);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [activeRestoId, mergeDriversAndLocations]);
 
@@ -592,6 +617,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           ...d,
           customer_name: r.customer_name || d.customer_name,
           phone: r.phone || d.phone,
+          // Livreur retiré ou remis dans l'Admin : pris en compte tout de suite
+          is_driver: r.is_driver === undefined && r.role === undefined
+            ? d.is_driver
+            : r.is_driver === true || ['driver', 'livreur'].includes(String(r.role || '').toLowerCase().trim()),
           is_driver_online: r.is_driver_online === true,
           cash_float: Number(r.cash_float ?? d.cash_float ?? 0)
         } : d));
@@ -875,8 +904,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     // 2. Assignation : seulement les commandes encore libres (pas de vol de course)
     const idSet = new Set(ids.map(String));
     const backup = orders.filter(o => idSet.has(String(o.id)));
+    // Le statut de la commande n'est remis « En cours » que s'il portait un ancien statut d'échec :
+    // une commande payée et fermée, ou prête, garde son statut quand son incident est réassigné
     const failedIds = backup
-      .filter(b => b.delivery_status === 'failed' || norm(b.status).includes('echec'))
+      .filter(b => norm(b.status).includes('echec'))
       .map(b => b.id);
     const allFailed = failedIds.length > 0 && failedIds.length === backup.length;
     const patch: Partial<DeliveryOrder> = {
@@ -894,7 +925,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       .from('orders')
       .update(patch)
       .in('id', ids)
-      .or('driver_id.is.null,delivery_status.eq.pending,delivery_status.eq.failed')
+      .eq('restaurant_id', activeRestoId)
+      // Annulée entre-temps (autre caisse, livraison annulée) : elle ne repart pas
+      .neq('status', 'Annulée')
+      .or('and(driver_id.is.null,delivery_status.is.null),and(driver_id.is.null,delivery_status.neq.cancelled),delivery_status.eq.pending,delivery_status.eq.failed')
       // Les colonnes du filtre .or() doivent figurer dans le select, sinon Supabase
       // répond 400 « column orders.driver_id does not exist » sur un update
       .select('id, driver_id, delivery_status');
@@ -909,7 +943,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     if (!error && !allFailed && failedIds.length > 0) {
       const okFailedIds = failedIds.filter(id => okIds.has(String(id)));
       if (okFailedIds.length > 0) {
-        await supabase.from('orders').update({ status: 'En cours' }).in('id', okFailedIds);
+        await supabase.from('orders').update({ status: 'En cours' }).in('id', okFailedIds).eq('restaurant_id', activeRestoId).neq('status', 'Annulée');
       }
     }
 
@@ -918,7 +952,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       return;
     }
     if (failed.length > 0) {
-      toast.error(`${failed.length} commande(s) déjà prise(s)`, { duration: 4000 });
+      toast.error(`${failed.length} commande(s) déjà prise(s) ou annulée(s)`, { duration: 4000 });
       loadInitialData();
     }
     if (okIds.size > 0) {
@@ -939,12 +973,70 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
   const handleCancelIncident = async (o: DeliveryOrder) => {
     setConfirmCancelIncidentId(null);
-    await updateOrdersSafely(
-      [o.id],
-      { status: 'Annulée', delivery_status: 'cancelled' },
-      `#${orderNum(o)} annulée`,
-      q => q.eq('delivery_status', 'failed')
-    );
+    if (cancelBusyRef.current) return;
+    cancelBusyRef.current = true;
+    try {
+      if (!(await requirePermission('annuler'))) return;
+      // Toujours l'état à jour : la commande a pu être encaissée ou annulée depuis l'affichage
+      const { data: fresh, error: readErr } = await supabase
+        .from('orders')
+        .select('id, order_number, total_price, status, delivery_status, is_paid, payment_status, payment_method, cash_amount, session_id')
+        .eq('id', o.id)
+        .eq('restaurant_id', activeRestoId)
+        .maybeSingle();
+      if (readErr || !fresh) { toast.error('Lecture impossible, réessayez', { duration: 4000 }); return; }
+      if (fresh.delivery_status !== 'failed' || isCancelled(fresh as any)) {
+        toast.error('Course modifiée entre-temps', { duration: 4000 });
+        loadInitialData();
+        return;
+      }
+
+      // Commande déjà payée : jamais « Annulée » sans remboursement. Même voie que l'historique
+      // (motif, remboursement, points fidélité, trace), et seulement dans la session de caisse ouverte.
+      if (fresh.is_paid === true || fresh.payment_status === 'paid') {
+        const session = await fetchOpenSession(activeRestoId);
+        if (session === undefined) { toast.error('Connexion impossible, réessayez', { duration: 4000 }); return; }
+        const block = fresh.is_paid === true ? cancelBlockReason(fresh, session) : 'Paiement à vérifier';
+        if (block) {
+          toast.error(`#${orderNum(o)} payée · ${block}`, { duration: 8000 });
+          return;
+        }
+        setCancelPaidTarget({ ...o, ...fresh });
+        return;
+      }
+
+      const ok = await updateOrdersSafely(
+        [o.id],
+        { status: 'Annulée', delivery_status: 'cancelled' },
+        `#${orderNum(o)} annulée`,
+        q => q.eq('delivery_status', 'failed').not('is_paid', 'is', true)
+      );
+      if (ok) logAction('annulation', { orderId: o.id, details: { numero: o.order_number || null, total: orderTotal(o), incident_livraison: true } });
+    } finally {
+      cancelBusyRef.current = false;
+    }
+  };
+
+  /** Incident sur une commande payée, annulé avec remboursement (fonction pos_cancel_paid_order). */
+  const handlePaidIncidentCancelled = (o: any, refund: any, reason: string) => {
+    setCancelPaidTarget(null);
+    patchOrders([o.id], { status: 'Annulée', is_paid: false, payment_status: 'refunded' });
+    const back = totalOf(refund);
+    toast.success(back > 0 ? `#${orderNum(o)} annulée · rendre ${euros(back)}` : `#${orderNum(o)} annulée`, { duration: 8000 });
+    // Espèces à rendre : tiroir ouvert, comme pour une annulation depuis l'historique
+    if (refund.cash > 0) {
+      try {
+        const api = (window as any).electronAPI;
+        if (api?.openDrawer) {
+          const printerName = (api.getSetting ? api.getSetting('imprimante_caisse', undefined) : localStorage.getItem('imprimante_caisse')) || undefined;
+          Promise.resolve(api.openDrawer(printerName)).catch(() => {});
+        }
+      } catch { /* le tiroir s'ouvre aussi par son bouton */ }
+    }
+    logAction('annulation', { orderId: o.id, sessionId: o.session_id, details: {
+      numero: o.order_number || null, total: o.total_price ?? null, payee: true, motif: reason, incident_livraison: true,
+      rendu_especes: refund.cash / 100, rendu_cb: refund.card / 100, rendu_tr: refund.tr / 100,
+    } });
   };
 
   const toggleBatch = (id: string | number) =>
@@ -978,27 +1070,58 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     });
   };
 
+  /** Argent reçu du livreur, tapé au pavé de l'écran (caisse tactile sans clavier) */
+  const pressReceivedKey = (key: string) => {
+    setReceivedCashStr(prevRaw => {
+      const prev = prevRaw.replace('.', ',');
+      if (key === 'del') return prev.slice(0, -1);
+      if (key === ',') return prev.includes(',') ? prev : (prev || '0') + ',';
+      const next = prev === '0' ? key : prev + key;
+      const [whole, dec = ''] = next.split(',');
+      if (whole.length > 5 || dec.length > 2) return prev;
+      return next;
+    });
+  };
+
   const handleUpdateCashFloat = async (driver: DriverProfile, amt: number, mode: 'add' | 'set' = 'add') => {
     if (cashReloadingRef.current) return;
-    const before = Number(driver.cash_float || 0);
-    const newFloat = Math.round(Math.max(0, mode === 'set' ? amt : before + amt) * 100) / 100;
     if (mode === 'add' && amt <= 0) return;
-    if (mode === 'set' && newFloat === before) { setDriverForCashReload(null); return; }
     cashReloadingRef.current = true;
-    setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: newFloat } : d));
     setDriverForCashReload(null);
     try {
-      const { data: updatedProf, error } = await supabase
+      // Valeur relue juste avant d'écrire : celle de l'écran peut dater (autre caisse, clôture du livreur)
+      const { data: liveProf, error: readErr } = await supabase
+        .from('profiles')
+        .select('id, cash_float')
+        .eq('id', driver.id)
+        .eq('restaurant_id', activeRestoId)
+        .maybeSingle();
+      if (readErr || !liveProf) {
+        toast.error('Échec, réessayez', { duration: 4000 });
+        return;
+      }
+      const before = Number(liveProf.cash_float || 0);
+      const newFloat = Math.round(Math.max(0, mode === 'set' ? amt : before + amt) * 100) / 100;
+      if (newFloat === before) {
+        setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: before } : d));
+        return;
+      }
+      // Écriture seulement si la sacoche n'a pas bougé depuis la relecture (deux caisses en même temps)
+      const base = supabase
         .from('profiles')
         .update({ cash_float: newFloat })
         .eq('id', driver.id)
-        .eq('restaurant_id', activeRestoId)
-        .select('id');
+        .eq('restaurant_id', activeRestoId);
+      const { data: updatedProf, error } = await (liveProf.cash_float === null || liveProf.cash_float === undefined
+        ? base.is('cash_float', null)
+        : base.eq('cash_float', liveProf.cash_float)
+      ).select('id');
       if (error || !updatedProf || updatedProf.length === 0) {
-        setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: before } : d));
-        toast.error(error ? 'Échec, réessayez' : 'Sacoche non enregistrée (vérifiez le badge de la caisse)', { duration: 4000 });
+        toast.error(error ? 'Échec, réessayez' : 'Sacoche non enregistrée, réessayez', { duration: 4000 });
+        void refreshDriversRef.current();
         return;
       }
+      setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, cash_float: newFloat } : d));
       sendSignal('livreurs');
       toast.success(`Sacoche ${money(newFloat)}`);
     } finally {
@@ -1006,8 +1129,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     }
   };
 
-  const findOpenSessionId = async (): Promise<string | null> => {
-    const { data } = await supabase
+  /** Session de caisse ouverte (null = aucune, undefined = lecture ratée). */
+  const findOpenSessionId = async (): Promise<string | null | undefined> => {
+    const { data, error } = await supabase
       .from('cash_sessions')
       .select('id')
       .eq('restaurant_id', activeRestoId)
@@ -1016,6 +1140,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       .order('opened_at', { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (error) return undefined;
     return data?.id || null;
   };
 
@@ -1045,9 +1170,18 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       return;
     }
     if (fin.unpaid.length > 0) {
+      // Des commandes vont être encaissées : même droit que l'encaissement depuis le suivi
+      if (!(await requirePermission('encaisser'))) return;
       const sessionId = await findOpenSessionId();
       cachedOpenSessionRef.current = sessionId;
-      setConfirmNoOpenSession(!sessionId);
+      // Jamais d'encaissement sans session ouverte : la vente garderait une session déjà clôturée (dans aucun Z)
+      if (!sessionId) {
+        const msg = sessionId === undefined ? 'Connexion impossible, réessayez' : 'Ouvrez la caisse pour encaisser';
+        setSettleError(msg);
+        toast.error(msg, { duration: 6000 });
+        return;
+      }
+      setConfirmNoOpenSession(false);
     } else {
       cachedOpenSessionRef.current = undefined;
       setConfirmNoOpenSession(false);
@@ -1092,13 +1226,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     };
 
     try {
-      // 1. Les commandes non payées passent en payées (rattachées à la session ouverte si elle existe,
-      //    sinon encaissées hors session ouverte pour ne pas bloquer une clôture après minuit/Z)
+      // 1. Les commandes non payées passent en payées, toujours dans la session de caisse ouverte
+      //    (relue à l'instant : jamais de paiement rattaché à une session déjà clôturée)
       if (fin.unpaid.length > 0) {
-        const sessionId = cachedOpenSessionRef.current !== undefined
-          ? cachedOpenSessionRef.current
-          : await findOpenSessionId();
+        const sessionId = await findOpenSessionId();
         cachedOpenSessionRef.current = undefined;
+        if (!sessionId) {
+          const stop: any = new Error(sessionId === undefined ? 'Connexion impossible, réessayez' : 'Ouvrez la caisse pour encaisser');
+          stop.plain = true;
+          throw stop;
+        }
         for (const o of fin.unpaid) {
           const isCash = (unpaidChoice[String(o.id)] ?? defaultUnpaidChoice(o)) === 'cash';
           const payPatch: Record<string, any> = {
@@ -1107,14 +1244,29 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             payment_method: isCash ? 'Espèces' : 'Carte bancaire',
             cash_amount: isCash ? orderTotal(o) : 0,
           };
-          if (sessionId) payPatch.session_id = sessionId;
-          const { error } = await supabase
+          payPatch.session_id = sessionId;
+          const { data: paidRows, error } = await supabase
             .from('orders')
             .update(payPatch)
             .eq('id', o.id)
             .eq('restaurant_id', activeRestoId)
-            .not('is_paid', 'is', true); // déjà encaissée ailleurs : son paiement est gardé
+            .not('is_paid', 'is', true) // déjà encaissée ailleurs : son paiement est gardé
+            .select('id');
           if (error) throw error;
+          // Aucune ligne écrite : encaissée ailleurs entre-temps (on continue) ou écriture refusée (on arrête,
+          // rien n'est soldé et la sacoche n'est pas remise à 0)
+          if (!paidRows || paidRows.length === 0) {
+            const { data: check, error: checkErr } = await supabase
+              .from('orders')
+              .select('id, is_paid')
+              .eq('id', o.id)
+              .maybeSingle();
+            if (checkErr || check?.is_paid !== true) {
+              const stop: any = new Error(`#${orderNum(o)} non encaissée : clôture arrêtée, réessayez`);
+              stop.plain = true;
+              throw stop;
+            }
+          }
         }
       }
 
@@ -1167,7 +1319,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       setDrivers(prev => prev.map(d => d.id === driver.id ? { ...d, is_driver_online: false, cash_float: 0 } : d));
       sendSignal('livreurs');
 
-      printDriverTicket({
+      const ticketSent = printDriverTicket({
         title: 'CLÔTURE LIVREUR',
         driverName,
         date: new Date().toLocaleString('fr-FR'),
@@ -1190,14 +1342,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
       });
 
       toast.success(`${driverName} clôturé`);
+      if (!ticketSent) toast.warning('Ticket non imprimé', { duration: 6000 });
       setSettleError(null);
       setSelectedDriverIdForSettlement(null);
       setReceivedCashStr('');
+      setShowReceivedPad(false);
       setUnpaidChoice({});
       void refreshPastShifts();
     } catch (err: any) {
       console.error('Erreur clôture livreur :', err);
-      const msg = `Erreur clôture${err?.message ? ` : ${err.message}` : ''}`;
+      const msg = err?.plain ? err.message : `Erreur clôture${err?.message ? ` : ${err.message}` : ''}`;
       setSettleError(msg);
       toast.error(msg, { duration: 6000 });
       loadInitialData();
@@ -1280,20 +1434,21 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
   const selectDriverForSettlement = (id: string) => {
     setSelectedDriverIdForSettlement(id);
     setReceivedCashStr('');
+    setShowReceivedPad(false);
     setUnpaidChoice({});
     setSettleError(null);
   };
 
   // ── RENDU ──
   const tabBtn = (active: boolean, activeCls: string) =>
-    `h-9 px-3.5 rounded-lg text-xs font-black tracking-wide flex items-center gap-2 transition-all active:scale-95 shrink-0 ${
+    `${TOUCH} after:inset-x-0 after:-inset-y-1 h-9 px-3.5 rounded-lg text-xs font-black tracking-wide flex items-center gap-2 transition-all active:scale-95 shrink-0 ${
       active
         ? `${activeCls} shadow-lg`
         : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
     }`;
 
   const segBtn = (active: boolean) =>
-    `h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors ${
+    `${TOUCH} after:inset-x-0 after:-inset-y-2 h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors ${
       active ? 'bg-white/15 text-white shadow-sm' : 'text-slate-400 hover:text-white'
     }`;
 
@@ -1311,7 +1466,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
         <div className="flex items-center gap-1 bg-[#090D16] p-1 rounded-xl border border-white/[0.08] overflow-x-auto no-scrollbar">
           <button onClick={() => setSubTab('dispatch')} className={tabBtn(subTab === 'dispatch', 'bg-blue-600 text-white')}>
             <Send className="w-3.5 h-3.5" />
-            <span>Dispatch</span>
+            <span>Courses</span>
             {unassignedOrders.length > 0 && (
               <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none tabular-nums ${subTab === 'dispatch' ? 'bg-white/20 text-white' : 'bg-amber-500 text-slate-950'}`}>
                 {unassignedOrders.length}
@@ -1320,7 +1475,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           </button>
           <button onClick={() => setSubTab('map')} className={tabBtn(subTab === 'map', 'bg-amber-500 text-slate-950')}>
             <Compass className="w-3.5 h-3.5" />
-            <span>Carte live</span>
+            <span>Carte</span>
             <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none tabular-nums flex items-center gap-1 ${subTab === 'map' ? 'bg-slate-950/20 text-slate-950' : 'bg-emerald-500/15 text-emerald-400'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${onlineDrivers.length > 0 ? (subTab === 'map' ? 'bg-slate-950' : 'bg-emerald-400') : 'bg-slate-500'}`} />
               {onlineDrivers.length}
@@ -1344,7 +1499,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               type="button"
               onClick={() => { setSubTab('dispatch'); setFilterType('failed'); }}
               title="Voir les incidents de livraison"
-              className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-black tabular-nums bg-red-600 hover:bg-red-500 text-white shadow-sm active:scale-95 transition-colors"
+              className={`${TOUCH} after:inset-x-0 after:-inset-y-1.5 h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-black tabular-nums bg-red-600 hover:bg-red-500 text-white shadow-sm active:scale-95 transition-colors`}
             >
               <AlertTriangle className="w-3.5 h-3.5" /> {incidentCount} incident{incidentCount > 1 ? 's' : ''}
             </button>
@@ -1366,6 +1521,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               ))}
             </div>
           )}
+          {subTab === 'dispatch' && filterType !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setFilterType('all')}
+              title="Enlever le filtre"
+              className="md:hidden h-11 px-3 rounded-lg bg-white/15 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 shrink-0"
+            >
+              {filterType === 'failed' ? 'Incidents' : filterType === 'late' ? 'Retard' : 'Argent'} <X className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           {subTab === 'settlement' && (
             <div className="flex items-center bg-[#090D16] p-1 rounded-lg border border-white/[0.08]">
@@ -1376,11 +1541,23 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             </div>
           )}
 
-          <button onClick={loadInitialData} title="Actualiser" className="h-9 w-9 rounded-lg bg-[#090D16] hover:bg-white/10 border border-white/[0.08] text-slate-300 hover:text-white flex items-center justify-center active:scale-95 transition-colors">
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-blue-400' : ''}`} />
+          <button onClick={loadInitialData} title="Actualiser" className={`${TOUCH} after:-inset-1 h-9 w-9 rounded-lg bg-[#090D16] hover:bg-white/10 border border-white/[0.08] text-slate-300 hover:text-white flex items-center justify-center active:scale-95 transition-colors`}>
+            <RefreshCw className={`w-4 h-4 ${loading || refreshing ? 'animate-spin text-blue-400' : ''}`} />
           </button>
         </div>
       </div>
+
+      {loadError && !loading && (
+        <div className="px-3.5 py-1.5 bg-red-600/95 text-white text-xs font-black flex items-center justify-between gap-2 shrink-0">
+          <span className="flex items-center gap-1.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="truncate">Chargement impossible</span>
+          </span>
+          <button type="button" onClick={loadInitialData} disabled={refreshing} className="h-11 px-4 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 shrink-0">
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} /> Réessayer
+          </button>
+        </div>
+      )}
 
       {/* ── CORPS ── */}
       <div className="flex-1 overflow-hidden p-3">
@@ -1396,10 +1573,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
               <ColumnHeader cls="bg-amber-500/20 text-amber-400" icon={Send} label="À assigner" count={unassignedOrders.length}>
                 {selectedOrderIdsForBatch.length > 0 && (
                   <div className="flex items-center gap-1.5">
-                    <button onClick={() => setShowBatchAssignModal(true)} className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black uppercase flex items-center gap-1.5 active:scale-95 shadow-sm">
+                    <button onClick={() => setShowBatchAssignModal(true)} className={`${TOUCH} after:inset-x-0 after:-inset-y-1.5 h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black uppercase flex items-center gap-1.5 active:scale-95 shadow-sm`}>
                       <Layers className="w-3.5 h-3.5" /> Tournée ({selectedOrderIdsForBatch.length})
                     </button>
-                    <button onClick={() => setSelectedOrderIdsForBatch([])} title="Vider la sélection" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center active:scale-95">
+                    <button onClick={() => setSelectedOrderIdsForBatch([])} title="Vider la sélection" className={`${TOUCH} after:-inset-1.5 h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center active:scale-95`}>
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -1408,7 +1585,9 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
 
               <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 custom-scrollbar">
                 {unassignedOrders.length === 0 ? (
-                  <Empty icon={CheckCircle2} label="Rien à assigner" />
+                  loadError && orders.length === 0
+                    ? <Empty icon={AlertTriangle} label="Chargement impossible" />
+                    : <Empty icon={CheckCircle2} label="Rien à assigner" />
                 ) : unassignedOrders.map(order => {
                   const isPicking = assigningOrderId === order.id;
                   const zone = extractZone(order.customer_address);
@@ -1423,18 +1602,18 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                     <div key={order.id} className={`bg-[#161F30] rounded-xl border overflow-hidden transition-all border-l-4 ${isIncident ? 'border-red-500/60 border-l-red-500' : isChecked ? 'border-purple-400/60 border-l-purple-400' : isPicking ? 'border-amber-400/60 border-l-amber-400' : late ? 'border-red-500/40 border-l-red-500' : 'border-white/[0.08] border-l-amber-500'}`}>
                       <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white/[0.03] border-b border-white/[0.06]">
                         <div className="flex items-center gap-2 min-w-0">
-                          <button onClick={() => toggleBatch(order.id)} className="text-slate-400 hover:text-white shrink-0" title="Ajouter à une tournée">
+                          <button onClick={() => toggleBatch(order.id)} className={`${TOUCH} after:-inset-3 text-slate-400 hover:text-white shrink-0`} title="Ajouter à une tournée">
                             {isChecked ? <CheckSquare className="w-5 h-5 text-purple-400" /> : <Square className="w-5 h-5" />}
                           </button>
                           <span className="text-sm font-black text-white">#{orderNum(order)}</span>
                           <span className="text-sm font-black text-slate-300 tabular-nums">{money(orderTotal(order))}</span>
                           <PayBadge order={order} />
                           {zone && (
-                            <button onClick={() => toggleZone(zone)} title="Sélectionner toute la zone" className="px-2 py-0.5 rounded-full text-[10px] font-black leading-none bg-purple-500/20 text-purple-300 hover:bg-purple-500/35">
+                            <button onClick={() => toggleZone(zone)} title="Sélectionner toute la zone" className={`${TOUCH} after:-inset-x-1 after:-inset-y-3 px-2 py-0.5 rounded-full text-[10px] font-black leading-none bg-purple-500/20 text-purple-300 hover:bg-purple-500/35`}>
                               {zone}
                             </button>
                           )}
-                          {isIncident && <span className="px-2 py-0.5 rounded-full text-[10px] font-black leading-none bg-red-600 text-white">INCIDENT</span>}
+                          {isIncident && <span className="px-2 py-0.5 rounded-full text-[10px] font-black leading-none bg-red-600 text-white">Incident</span>}
                         </div>
                         <TimerBadge order={order} now={now} defaultPrepTime={defaultPrepTime} />
                       </div>
@@ -1484,7 +1663,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                               );
                             })}
                           </div>
-                          <button onClick={() => setAssigningOrderId(null)} className="w-full h-8 mt-1.5 rounded-lg bg-white/[0.06] hover:bg-white/10 text-slate-300 text-[11px] font-black uppercase">Annuler</button>
+                          <button onClick={() => setAssigningOrderId(null)} className={`${TOUCH} after:inset-x-0 after:-inset-y-1.5 w-full h-8 mt-1.5 rounded-lg bg-white/[0.06] hover:bg-white/10 text-slate-300 text-[11px] font-black uppercase`}>Annuler</button>
                         </div>
                       ) : (
                         <div className="px-3 pb-3 flex items-center gap-2">
@@ -1499,7 +1678,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                                   onClick={() => handleCancelIncident(order)}
                                   className="h-10 px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase active:scale-95 transition-colors"
                                 >
-                                  Confirmer ?
+                                  Confirmer
                                 </button>
                                 <button
                                   type="button"
@@ -1551,11 +1730,11 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                         </button>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {driver?.phone && (
-                            <a href={`tel:${driver.phone}`} title={driver.phone} className="h-7 px-2.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[10px] font-black flex items-center gap-1 tabular-nums">
+                            <a href={`tel:${driver.phone}`} title={driver.phone} className={`${TOUCH} after:inset-x-0 after:-inset-y-2 h-7 px-2.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[10px] font-black flex items-center gap-1 tabular-nums`}>
                               <Phone className="w-3 h-3" /> {driver.phone}
                             </a>
                           )}
-                          <button onClick={() => openDriverOnMap(driverId)} title="Voir sur la carte" className="h-7 w-7 rounded-lg bg-white/[0.08] hover:bg-white/15 flex items-center justify-center">
+                          <button onClick={() => openDriverOnMap(driverId)} title="Voir sur la carte" className={`${TOUCH} after:-inset-2 h-7 w-7 rounded-lg bg-white/[0.08] hover:bg-white/15 flex items-center justify-center`}>
                             <Navigation className="w-3.5 h-3.5 text-amber-300" />
                           </button>
                         </div>
@@ -1577,10 +1756,10 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                                 {order.customer_address_complement && <span className="text-amber-300"> · {order.customer_address_complement}</span>}
                               </p>
                             </div>
-                            <button onClick={() => handleMarkDelivered(order)} title="Marquer livrée" className="h-9 px-3 rounded-lg bg-[#04B855] hover:bg-[#039d48] text-white text-[11px] font-black uppercase flex items-center gap-1 active:scale-95 shrink-0">
+                            <button onClick={() => handleMarkDelivered(order)} title="Marquer livrée" className={`${TOUCH} after:inset-x-0 after:-inset-y-1 h-9 px-3 rounded-lg bg-[#04B855] hover:bg-[#039d48] text-white text-[11px] font-black uppercase flex items-center gap-1 active:scale-95 shrink-0`}>
                               <Check className="w-4 h-4" /> Livrée
                             </button>
-                            <button onClick={() => handleUnassign(order)} title="Remettre à assigner" className="h-9 w-9 rounded-lg bg-white/[0.07] hover:bg-red-600 text-slate-300 hover:text-white flex items-center justify-center active:scale-95 shrink-0 transition-colors">
+                            <button onClick={() => handleUnassign(order)} title="Remettre à assigner" className={`${TOUCH} after:-inset-1 h-9 w-9 rounded-lg bg-white/[0.07] hover:bg-red-600 text-slate-300 hover:text-white flex items-center justify-center active:scale-95 shrink-0 transition-colors`}>
                               <Undo2 className="w-4 h-4" />
                             </button>
                           </div>
@@ -1675,7 +1854,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                           <button
                             type="button"
                             onClick={() => setShowOfflineMapDrivers(v => !v)}
-                            className="w-full h-9 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] flex items-center justify-between text-left transition-colors"
+                            className={`${TOUCH} after:inset-x-0 after:-inset-y-1 w-full h-9 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] flex items-center justify-between text-left transition-colors`}
                           >
                             <span className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-400">
                               {showOfflineMapDrivers ? <ChevronDown className="w-4 h-4 text-slate-300" /> : <ChevronRight className="w-4 h-4 text-slate-300" />}
@@ -1732,11 +1911,11 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {targetedMapDriver.phone && (
-                          <a href={`tel:${targetedMapDriver.phone}`} className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 tabular-nums transition-colors">
+                          <a href={`tel:${targetedMapDriver.phone}`} className={`${TOUCH} after:inset-x-0 after:-inset-y-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 tabular-nums transition-colors`}>
                             <Phone className="w-3.5 h-3.5" /> {targetedMapDriver.phone}
                           </a>
                         )}
-                        <button onClick={() => openCashReload(targetedMapDriver)} className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-colors">
+                        <button onClick={() => openCashReload(targetedMapDriver)} className={`${TOUCH} after:inset-x-0 after:-inset-y-1.5 h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-colors`}>
                           <Coins className="w-3.5 h-3.5" /> Sacoche
                         </button>
                       </div>
@@ -1836,7 +2015,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                 <>
                   <div className="flex justify-between items-center px-4 h-12 bg-[#161F30] border-b border-white/[0.08] shrink-0">
                     <span className="text-base font-black text-white truncate">{selectedDriverForSettlement.customer_name || selectedDriverForSettlement.email}</span>
-                    <button onClick={() => openCashReload(selectedDriverForSettlement)} className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-colors">
+                    <button onClick={() => openCashReload(selectedDriverForSettlement)} className={`${TOUCH} after:inset-x-0 after:-inset-y-1.5 h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-colors`}>
                       <Coins className="w-3.5 h-3.5" /> Sacoche
                     </button>
                   </div>
@@ -1872,7 +2051,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                                   <span className="tabular-nums">{money(orderTotal(o))}</span>
                                   <div className="flex border border-slate-600">
                                     {(['cash', 'card'] as const).map(c => (
-                                      <button key={c} onClick={() => setUnpaidChoice(prev => ({ ...prev, [String(o.id)]: c }))} className={`h-8 px-3 text-[11px] font-black ${choice === c ? (c === 'cash' ? 'bg-amber-500 text-slate-950' : 'bg-slate-500 text-white') : 'bg-slate-900 text-slate-400'}`}>
+                                      <button key={c} onClick={() => setUnpaidChoice(prev => ({ ...prev, [String(o.id)]: c }))} className={`${TOUCH} after:inset-x-0 after:-inset-y-1.5 h-8 px-3 text-[11px] font-black ${choice === c ? (c === 'cash' ? 'bg-amber-500 text-slate-950' : 'bg-slate-500 text-white') : 'bg-slate-900 text-slate-400'}`}>
                                         {c === 'cash' ? 'ESP' : 'CB'}
                                       </button>
                                     ))}
@@ -1889,11 +2068,18 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                       <div className="flex flex-wrap items-center gap-1.5">
                         <div className="relative flex-1 min-w-[140px]">
                           <input
-                            type="number"
-                            step="0.01"
-                            inputMode="decimal"
-                            value={receivedCashStr}
-                            onChange={e => setReceivedCashStr(e.target.value)}
+                            type="text"
+                            readOnly
+                            inputMode="none"
+                            aria-label="Argent reçu"
+                            value={receivedCashStr.replace('.', ',')}
+                            onClick={() => setShowReceivedPad(v => !v)}
+                            onKeyDown={e => {
+                              if (/^\d$/.test(e.key)) pressReceivedKey(e.key);
+                              else if (e.key === ',' || e.key === '.') pressReceivedKey(',');
+                              else if (e.key === 'Backspace') pressReceivedKey('del');
+                              else if (e.key === 'Delete') setReceivedCashStr('');
+                            }}
                             placeholder={`Reçu · ${settleFin.due.toFixed(2)}`}
                             className="w-full h-11 bg-slate-900 border border-slate-700 px-3 font-black text-lg text-white outline-none focus:border-[#04B855] tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                           />
@@ -1905,6 +2091,16 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                         <button onClick={() => setReceivedCashStr(settleFin.due.toFixed(2))} className="h-11 px-3 bg-blue-600 text-white font-black text-xs active:scale-95">Exact</button>
                         <button onClick={() => setReceivedCashStr('')} className="h-11 w-11 bg-slate-800 text-slate-400 flex items-center justify-center"><X className="w-4 h-4" /></button>
                       </div>
+                      {showReceivedPad && (
+                        <div className="grid grid-cols-6 gap-1.5">
+                          {['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'del'].map(key => (
+                            <button key={key} type="button" onClick={() => pressReceivedKey(key)} aria-label={key === 'del' ? 'Effacer' : key}
+                              className="h-12 bg-slate-800 border-2 border-slate-700 text-white font-black text-xl active:scale-95 flex items-center justify-center">
+                              {key === 'del' ? <Delete className="w-5 h-5" /> : key}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       {changeDue > 0 && <div className="h-8 bg-[#04B855] text-white text-sm font-black flex items-center justify-center tabular-nums">Rendre {money(changeDue)}</div>}
                       {missingCash > 0 && <div className="h-8 bg-red-600 text-white text-sm font-black flex items-center justify-center tabular-nums">Manque {money(missingCash)}</div>}
                     </div>
@@ -1930,7 +2126,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                         <AlertTriangle className="w-4 h-4 shrink-0" />
                         <span className="break-words">{settleError}</span>
                       </span>
-                      <button type="button" onClick={() => setSettleError(null)} className="shrink-0 p-0.5 hover:bg-red-700">
+                      <button type="button" onClick={() => setSettleError(null)} aria-label="Fermer" className={`${TOUCH} after:-inset-3 shrink-0 p-0.5 hover:bg-red-700`}>
                         <X className="w-4 h-4" />
                       </button>
                     </div>
@@ -1974,7 +2170,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
                       <span className="text-xs text-slate-400">{shift.total_deliveries || 0} course(s)</span>
                       <span className="text-amber-400 tabular-nums">{money(Number(shift.total_cash_collected || 0))}</span>
                     </div>
-                    <button onClick={() => handlePrintPastShift(shift)} title="Réimprimer" className="h-9 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 shrink-0 transition-colors">
+                    <button onClick={() => handlePrintPastShift(shift)} title="Réimprimer" className={`${TOUCH} after:inset-x-0 after:-inset-y-1 h-9 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 shrink-0 transition-colors`}>
                       <Printer className="w-4 h-4" /> Ticket
                     </button>
                   </div>
@@ -1991,7 +2187,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           <div className="bg-slate-900 border-2 border-amber-500 w-[380px] shadow-2xl" onClick={e => e.stopPropagation()}>
             <div className="flex justify-between items-center px-3 h-11 bg-amber-500 text-slate-950">
               <span className="font-black text-sm uppercase flex items-center gap-1.5"><Coins className="w-4 h-4" /> {driverForCashReload.customer_name || 'Livreur'}</span>
-              <button onClick={() => setDriverForCashReload(null)}><X className="w-5 h-5" /></button>
+              <button onClick={() => setDriverForCashReload(null)} aria-label="Fermer" className={`${TOUCH} after:-inset-3`}><X className="w-5 h-5" /></button>
             </div>
             <div className="p-3 space-y-3">
               <div className="grid grid-cols-2 gap-1.5">
@@ -2044,7 +2240,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           <div className="bg-slate-900 border-2 border-purple-500 w-[420px] shadow-2xl" onClick={e => e.stopPropagation()}>
             <div className="flex justify-between items-center px-3 h-11 bg-purple-600 text-white">
               <span className="font-black text-sm uppercase flex items-center gap-1.5"><Layers className="w-4 h-4" /> Tournée · {selectedOrderIdsForBatch.length}</span>
-              <button onClick={() => setShowBatchAssignModal(false)}><X className="w-5 h-5" /></button>
+              <button onClick={() => setShowBatchAssignModal(false)} aria-label="Fermer" className={`${TOUCH} after:-inset-3`}><X className="w-5 h-5" /></button>
             </div>
             <div className="p-2 space-y-1 max-h-72 overflow-y-auto custom-scrollbar">
               {driversForPicker.length === 0 && (
@@ -2078,7 +2274,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
             <div className="bg-slate-900 border-2 border-[#04B855] w-full max-w-sm shadow-2xl" onClick={e => e.stopPropagation()}>
               <div className="px-3 h-11 bg-[#04B855] text-white flex justify-between items-center font-black text-sm uppercase">
                 <span>Clôturer {cName}</span>
-                <button type="button" onClick={() => setConfirmSettleDriver(null)}><X className="w-5 h-5" /></button>
+                <button type="button" onClick={() => setConfirmSettleDriver(null)} aria-label="Fermer" className={`${TOUCH} after:-inset-3`}><X className="w-5 h-5" /></button>
               </div>
               <div className="p-4 space-y-4">
                 <p className="text-sm font-bold text-slate-200 text-center">
@@ -2110,6 +2306,17 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
           </div>
         );
       })()}
+
+      {/* ── INCIDENT SUR UNE COMMANDE PAYÉE : ANNULATION AVEC REMBOURSEMENT ── */}
+      {cancelPaidTarget && (
+        <CancelPaidOrderSheet
+          order={cancelPaidTarget}
+          restaurantId={activeRestoId}
+          staffName={getCurrentUser()?.name || null}
+          onClose={() => setCancelPaidTarget(null)}
+          onDone={({ refund, reason }) => handlePaidIncidentCancelled(cancelPaidTarget, refund, reason)}
+        />
+      )}
 
     </div>
   );

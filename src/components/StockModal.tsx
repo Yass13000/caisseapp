@@ -6,6 +6,7 @@ import { supabase, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { LectureRatee } from '@/components/LectureRatee';
+import { StudioButton, StudioSheet } from '@/components/ui/studio';
 
 interface StockItem {
   id: number | string;
@@ -34,6 +35,8 @@ const StockModal = ({ onClose }: StockModalProps) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [lectureRatee, setLectureRatee] = useState(false);
+  // Rupture groupée en attente de confirmation (la boîte « confirm » du navigateur est bloquée en plein écran)
+  const [pendingDisable, setPendingDisable] = useState<StockItem[] | null>(null);
 
   useEffect(() => {
     loadStock();
@@ -47,7 +50,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
         : (localStorage.getItem('pos_restaurant_id') || localStorage.getItem('admin_override_restaurant_id'));
       
       if (!activeRestoId || activeRestoId === 'undefined' || activeRestoId === 'null') {
-        toast.error("Veuillez configurer la caisse (ID restaurant manquant)");
+        toast.error("Caisse non associée");
         setIsLoading(false);
         return;
       }
@@ -156,53 +159,60 @@ const StockModal = ({ onClose }: StockModalProps) => {
     } catch (e: any) {
       console.error(e);
       setLectureRatee(true);
-      toast.error("Erreur lors du chargement des stocks");
+      toast.error("Stocks non chargés");
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleDeactivateAll = async (itemsToDisable: StockItem[]) => {
+  const handleDeactivateAll = (itemsToDisable: StockItem[]) => {
     const activeToDisable = itemsToDisable.filter(i => i.is_available);
     if (activeToDisable.length === 0) {
-      toast.info("Tous les éléments correspondants sont déjà en rupture.");
+      toast.info("Déjà en rupture");
       return;
     }
+    setPendingDisable(activeToDisable);
+  };
 
-    if (!confirm(`Voulez-vous vraiment passer ces ${activeToDisable.length} éléments en rupture d'un coup ?`)) return;
+  const confirmDeactivateAll = async () => {
+    const activeToDisable = pendingDisable || [];
+    setPendingDisable(null);
+    if (activeToDisable.length === 0) return;
 
     setIsLoading(true);
 
-    const productIds = activeToDisable.filter(i => i.type === 'product').map(i => i.id);
-    const optionIds = activeToDisable.filter(i => i.type === 'option').map(i => i.id);
-    const subOptionIds = activeToDisable.filter(i => i.type === 'sub_option').map(i => i.id);
+    // Chaque écriture rend les lignes vraiment modifiées : seules celles-là passent en rupture à l'écran
+    const written = new Set<string>();
+    const writeBatch = async (type: StockItem['type'], tableName: string) => {
+      const ids = activeToDisable.filter(i => i.type === type).map(i => i.id);
+      if (ids.length === 0) return;
+      try {
+        const { data, error } = await supabase.from(tableName).update({ is_available: false }).in('id', ids).select('id');
+        if (error) return;
+        (data || []).forEach((row: any) => written.add(`${type}-${row.id}`));
+      } catch (err) {
+        console.error(err);
+      }
+    };
 
     try {
-      const batchQueries = [];
-      if (productIds.length > 0) {
-        batchQueries.push(supabase.from('product').update({ is_available: false }).in('id', productIds));
-      }
-      if (optionIds.length > 0) {
-        batchQueries.push(supabase.from('options').update({ is_available: false }).in('id', optionIds));
-      }
-      if (subOptionIds.length > 0) {
-        batchQueries.push(supabase.from('sub_option_choices').update({ is_available: false }).in('id', subOptionIds));
-      }
+      await Promise.all([
+        writeBatch('product', 'product'),
+        writeBatch('option', 'options'),
+        writeBatch('sub_option', 'sub_option_choices'),
+      ]);
 
-      const results = await Promise.all(batchQueries);
-      const hasError = results.some(r => r.error);
-      if (hasError) throw new Error("Erreur lors de la désactivation groupée.");
-
-      setItems(current => 
-        current.map(item => {
-          const match = activeToDisable.some(d => d.id === item.id && d.type === item.type);
-          return match ? { ...item, is_available: false } : item;
-        })
+      setItems(current =>
+        current.map(item => written.has(`${item.type}-${item.id}`) ? { ...item, is_available: false } : item)
       );
 
-      toast.success(`${activeToDisable.length} éléments passés en rupture !`);
-    } catch (err: any) {
-      toast.error(err.message || "Impossible de désactiver les éléments.");
+      const missed = activeToDisable.filter(i => !written.has(`${i.type}-${i.id}`));
+      if (missed.length === 0) {
+        toast.success(`${written.size} en rupture`);
+      } else {
+        const names = missed.slice(0, 4).map(i => i.name).join(', ');
+        toast.error(`${missed.length} toujours en vente : ${names}${missed.length > 4 ? '…' : ''}`, { duration: 15000 });
+      }
     } finally {
       setIsLoading(false);
     }
@@ -224,15 +234,15 @@ const StockModal = ({ onClose }: StockModalProps) => {
         .from(tableName).update({ is_available: newStatus }).eq('id', itemId).select();
 
       if (error) throw error;
-      if (!data || data.length === 0) throw new Error("Action bloquée (RLS).");
+      if (!data || data.length === 0) throw new Error("Modification refusée");
       
       const typeLabel = type === 'product' ? 'Produit' : type === 'option' ? 'Option' : 'Sous-option';
-      toast.success(newStatus ? `${typeLabel} disponible` : `${typeLabel} désactivé(e)`);
+      toast.success(newStatus ? `${typeLabel} disponible` : `${typeLabel} en rupture`);
     } catch (e: any) {
       setItems(current => 
         current.map(item => (item.id === itemId && item.type === type) ? { ...item, is_available: currentStatus } : item)
       );
-      toast.error(`Échec : ${e.message || "Impossible de mettre à jour le stock"}`);
+      toast.error(e?.message === "Modification refusée" ? "Modification refusée" : "Modification impossible");
     }
   };
 
@@ -336,7 +346,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
           onClick={onClose} 
           className="h-12 2xl:h-16 px-4 2xl:px-8 bg-red-50 text-red-600 rounded-xl 2xl:rounded-2xl flex items-center justify-center font-black text-base 2xl:text-xl hover:bg-red-100 active:scale-95 transition-all gap-2 border border-red-100 shrink-0"
         >
-          <X size={24} /> FERMER
+          <X size={24} /> Fermer
         </button>
       </div>
 
@@ -383,7 +393,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
                 <div className="flex flex-col gap-0.5 p-2 2xl:p-3 bg-gray-50/50">
                   <button
                     onClick={() => handleSelectMenu('product', 'Tous')}
-                    className={`w-full flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
+                    className={`w-full min-h-[44px] flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
                       selectedType === 'product' && selectedCategory === 'Tous'
                         ? 'bg-primary/10 text-primary shadow-sm' 
                         : 'bg-transparent text-gray-500 hover:text-secondary hover:bg-white'
@@ -395,7 +405,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
                     <button
                       key={`prod-${cat}`}
                       onClick={() => handleSelectMenu('product', cat)}
-                      className={`w-full flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
+                      className={`w-full min-h-[44px] flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
                         selectedType === 'product' && selectedCategory === cat 
                           ? 'bg-primary/10 text-primary shadow-sm' 
                           : 'bg-transparent text-gray-500 hover:text-secondary hover:bg-white'
@@ -425,7 +435,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
                 <div className="flex flex-col gap-0.5 p-2 2xl:p-3 bg-gray-50/50">
                   <button
                     onClick={() => handleSelectMenu('option', 'Tous')}
-                    className={`w-full flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
+                    className={`w-full min-h-[44px] flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
                       selectedType === 'option' && selectedCategory === 'Tous'
                         ? 'bg-blue-100 text-blue-700 shadow-sm' 
                         : 'bg-transparent text-gray-500 hover:text-secondary hover:bg-white'
@@ -437,7 +447,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
                     <button
                       key={`opt-${cat}`}
                       onClick={() => handleSelectMenu('option', cat)}
-                      className={`w-full flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
+                      className={`w-full min-h-[44px] flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
                         selectedType === 'option' && selectedCategory === cat 
                           ? 'bg-blue-100 text-blue-700 shadow-sm' 
                           : 'bg-transparent text-gray-500 hover:text-secondary hover:bg-white'
@@ -467,7 +477,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
                 <div className="flex flex-col gap-0.5 p-2 2xl:p-3 bg-gray-50/50">
                   <button
                     onClick={() => handleSelectMenu('sub_option', 'Tous')}
-                    className={`w-full flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
+                    className={`w-full min-h-[44px] flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
                       selectedType === 'sub_option' && selectedCategory === 'Tous'
                         ? 'bg-purple-100 text-purple-700 shadow-sm' 
                         : 'bg-transparent text-gray-500 hover:text-secondary hover:bg-white'
@@ -479,7 +489,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
                     <button
                       key={`subopt-${cat}`}
                       onClick={() => handleSelectMenu('sub_option', cat)}
-                      className={`w-full flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
+                      className={`w-full min-h-[44px] flex items-center px-3 py-2.5 2xl:p-4 rounded-xl transition-all font-bold text-sm 2xl:text-lg uppercase tracking-wide text-left break-words ${
                         selectedType === 'sub_option' && selectedCategory === cat 
                           ? 'bg-purple-100 text-purple-700 shadow-sm' 
                           : 'bg-transparent text-gray-500 hover:text-secondary hover:bg-white'
@@ -515,7 +525,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
                   onClick={() => handleDeactivateAll(filteredItems)}
                   className="w-full bg-red-600 hover:bg-red-700 text-white active:scale-[0.99] py-4 px-6 rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-md text-center"
                 >
-                  Désactiver tout ce qui contient "{searchQuery}"
+                  Tout en rupture : « {searchQuery} »
                 </button>
               )}
               
@@ -551,6 +561,20 @@ const StockModal = ({ onClose }: StockModalProps) => {
         </div>
 
       </div>
+
+      <StudioSheet
+        open={!!pendingDisable}
+        zIndex={100050}
+        title={`${pendingDisable?.length || 0} en rupture ?`}
+        subtitle={(pendingDisable || []).slice(0, 4).map(i => i.name).join(', ') + ((pendingDisable?.length || 0) > 4 ? '…' : '')}
+        onClose={() => setPendingDisable(null)}
+        footer={
+          <>
+            <StudioButton onClick={() => setPendingDisable(null)}>Annuler</StudioButton>
+            <StudioButton variant="danger" onClick={confirmDeactivateAll}>Confirmer</StudioButton>
+          </>
+        }
+      />
     </div>,
     document.body
   );

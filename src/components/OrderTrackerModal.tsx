@@ -38,6 +38,7 @@ import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSol
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { LectureRatee } from '@/components/LectureRatee';
+import { StudioSheet, StudioCard, StudioRow, StudioButton } from '@/components/ui/studio';
 
 interface OrderTrackerModalProps {
   onClose: () => void;
@@ -152,6 +153,36 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   // Verrou anti double-appui : empêche de payer (et d'imprimer) deux fois la même commande
   const payingOrderIdsRef = useRef<Set<string>>(new Set());
 
+  // Fenêtre de la caisse à la place des boîtes du système : reste à l'écran jusqu'au toucher
+  const [sheet, setSheet] = useState<null | { title: string; text?: string; confirmLabel?: string; onConfirm?: () => void }>(null);
+
+  // Tickets qui ne sont pas sortis : gardés à l'écran avec la raison et « Réimprimer »
+  const [printFails, setPrintFails] = useState<{ key: string; kind: 'client' | 'cuisine'; order: any; label: string; reason: string }[]>([]);
+  const [reprinting, setReprinting] = useState(false);
+  const notePrint = (kind: 'client' | 'cuisine', order: any, ok: boolean, reason: string = '') => {
+    const key = `${kind}:${order?.id}`;
+    setPrintFails(prev => {
+      const rest = prev.filter(f => f.key !== key);
+      if (ok) return rest;
+      const label = `${kind === 'cuisine' ? 'Bon cuisine' : 'Ticket client'} #${order?.order_number || String(order?.id ?? '').slice(0, 4)}`;
+      return [...rest, { key, kind, order, label, reason }];
+    });
+  };
+
+  // Encaissement sans fenêtre de confirmation : le premier appui arme le bouton (4 s), le second encaisse
+  const [armedPay, setArmedPay] = useState<string | null>(null);
+  const armedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (armedTimerRef.current) clearTimeout(armedTimerRef.current); }, []);
+  /** true = second appui sur le même bouton : on encaisse */
+  const confirmTap = (key: string): boolean => {
+    if (armedTimerRef.current) clearTimeout(armedTimerRef.current);
+    if (armedPay === key) { setArmedPay(null); return true; }
+    setArmedPay(key);
+    armedTimerRef.current = setTimeout(() => setArmedPay(null), 4000);
+    return false;
+  };
+  const armedLabel = (order: any) => `Confirmer ${(Number(order?.total_price) || 0).toFixed(2)} €`;
+
   // TPE SumUp Solo : même fonctionnement que l'encaissement de la caisse.
   // Sans TPE Solo réglé sur cette caisse, rien ne change (validation directe comme avant).
   const [soloPayment, setSoloPayment] = useState<null | {
@@ -200,6 +231,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     });
     setSoloPayment(null);
     if (!outcome.ok) return null;
+    // Carte validée à la main (résultat du TPE illisible) : pas de code de transaction, trace au journal
+    if (outcome.manual) logAction('validation_manuelle_tpe', { orderId: order.id, details: { montant: cardCents / 100, tpe: reader.name, numero: order.order_number || null } });
     setCharge(key, { cents: cardCents, totalCents: Math.round(Number(order.total_price || 0) * 100), method, cashAmount, code: outcome.code || null, at: Date.now() });
     return { ...plain, code: outcome.code || '' };
   };
@@ -228,7 +261,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         toast.error(!current ? "Commande introuvable" : isCancelledState(current as any) ? "Commande annulée entre-temps" : "Commande déjà encaissée");
         if (charge) {
           logAction('correction', { orderId: order.id, details: { carte_debitee: charge.cents / 100, code_tpe: charge.code, bloque: true } });
-          window.alert(`Carte débitée en trop : ${chargeLabel(charge)}\nRemboursez le client depuis SumUp.`);
+          setSheet({ title: 'Carte débitée en trop', text: `${chargeLabel(charge)}. Remboursez le client depuis SumUp.` });
         }
         if (current) setOrders(prev => prev.filter(o => o.id !== order.id));
         return false;
@@ -267,7 +300,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       : "Commande déjà encaissée");
     if (charge) {
       logAction('correction', { orderId: order.id, details: { carte_debitee: charge.cents / 100, code_tpe: charge.code, bloque: true } });
-      window.alert(`Carte débitée en trop : ${chargeLabel(charge)}\nRemboursez le client depuis SumUp.`);
+      setSheet({ title: 'Carte débitée en trop', text: `${chargeLabel(charge)}. Remboursez le client depuis SumUp.` });
     }
     setOrders(prev => prev.filter(o => o.id !== order.id));
     return false;
@@ -292,8 +325,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
   /** Session ouverte où compter le paiement. Sinon dit pourquoi et rend null : rien n'est débité */
   const resolveActiveSessionId = async (restoId: string): Promise<string | null> => {
-    const local = localStorage.getItem('pos_session_id');
-    if (local && local !== 'null' && local !== 'undefined') return local;
+    // L'ancienne clé « pos_session_id » n'est plus lue : plus rien ne l'écrit, elle ne pouvait désigner
+    // qu'une session déjà clôturée (paiement dans aucun Z)
 
     // Lecture ratée (coupure) : on ne sait pas si la caisse est ouverte, et un paiement ne pourrait pas être enregistré
     const { data, error } = await supabase
@@ -321,7 +354,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         || RESTAURANT_ID;
       
       if (!activeRestoId || activeRestoId === 'undefined' || activeRestoId === 'null') {
-        toast.error("Veuillez configurer la caisse (ID manquant)");
+        toast.error("Caisse non reliée à un restaurant");
         setIsLoading(false);
         return;
       }
@@ -475,6 +508,12 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       toast.error("Commande de l'autre restaurant : encaissez-la directement");
       return;
     }
+    // Remise déjà appliquée (code promo de l'appli, borne) : le ticket recalcule le total depuis les lignes
+    // et la remise disparaîtrait. Elle s'encaisse ici, à son montant.
+    if (Number(order.discount_amount) > 0) {
+      toast.error("Commande avec remise : encaissez-la ici");
+      return;
+    }
     let items = [];
     try {
       // Calcul commun (aussi vérifié par « npm run verif:encaissement »)
@@ -521,9 +560,11 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       orderPayloadData.customer_name = order.customer_name || '';
       orderPayloadData.customer_phone = order.customer_phone || '';
 
-      await (window as any).electronAPI.printReceipt(orderPayloadData, printerName);
+      const res = await (window as any).electronAPI.printReceipt(orderPayloadData, printerName);
+      notePrint('client', order, Boolean(res?.success), String(res?.error || ''));
     } catch (err) {
       console.error("Erreur lors de l'impression client :", err);
+      notePrint('client', order, false, 'Impression impossible');
     }
   };
 
@@ -560,9 +601,24 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
       kitchenPayload.comment = flattenTicketComment(order.comment || order.notes || '');
 
-      await (window as any).electronAPI.printReceipt(kitchenPayload, printerName);
+      const res = await (window as any).electronAPI.printReceipt(kitchenPayload, printerName);
+      notePrint('cuisine', order, Boolean(res?.success), String(res?.error || ''));
     } catch (err) {
       console.error("Erreur API impression cuisine :", err);
+      notePrint('cuisine', order, false, 'Impression impossible');
+    }
+  };
+
+  const retryPrints = async () => {
+    if (reprinting) return;
+    setReprinting(true);
+    try {
+      for (const f of printFails) {
+        if (f.kind === 'cuisine') await printKitchenTicket(f.order);
+        else await printOrder(f.order, false);
+      }
+    } finally {
+      setReprinting(false);
     }
   };
 
@@ -577,6 +633,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   /** Livraison réglée au retour du livreur : rien ne part sur le TPE (la carte a été passée sur celui du livreur) */
   const handleSettleDelivery = async (e: React.MouseEvent, order: any, method: 'CB' | 'Espèces') => {
     e.stopPropagation();
+    // Un appui marquait la livraison payée : second appui demandé
+    if (!confirmTap(`${order.id}:${method}`)) return;
     if (!(await requirePermission('encaisser'))) return;
     const lockKey = String(order.id);
     if (payingOrderIdsRef.current.has(lockKey)) return;
@@ -622,6 +680,12 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
   const handleQuickPay = async (e: React.MouseEvent, order: any) => {
     e.stopPropagation();
+    // Sans TPE relié, « CB » enregistre tout de suite « payée par carte » : second appui demandé.
+    // Avec un TPE, sa fenêtre (montant, annulation possible) sert déjà de confirmation.
+    const viaTpe = String(order?.order_type_id || '') !== ORDER_TYPE_ID.LIVRAISON
+      && cardCentsFor('Carte bancaire', order.total_price) > 0
+      && isSoloEnabled() && Boolean(getSelectedReader());
+    if (!viaTpe && !confirmTap(`${order.id}:card`)) return;
     if (!(await requirePermission('encaisser'))) return;
     const lockKey = String(order.id);
     if (payingOrderIdsRef.current.has(lockKey)) return;
@@ -779,9 +843,18 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   const handleDeleteOrder = async (e: React.MouseEvent, order: any) => {
     e.stopPropagation();
     if (!(await requirePermission('annuler'))) return;
-    const confirmDelete = window.confirm(`Annuler la commande #${order.order_number || order.id.toString().slice(0, 4)}${isPartnerOrder(myRestoId(), order) ? ` de ${standRestaurantName(myRestoId(), String(order.restaurant_id)) || "l'autre caisse"}` : ''} ?\nElle restera consultable dans l'historique des commandes.`);
-    if (!confirmDelete) return;
+    // Carte déjà débitée pour cette commande (enregistrement raté) : à dire avant d'annuler
+    const charge = getCharge(chargeKey(order.id));
+    setSheet({
+      title: `Annuler la commande #${order.order_number || order.id.toString().slice(0, 4)} ?`,
+      text: `${isPartnerOrder(myRestoId(), order) ? `Commande de ${standRestaurantName(myRestoId(), String(order.restaurant_id)) || "l'autre caisse"}. ` : ''}Elle reste visible dans l'historique.${charge ? ` Carte déjà débitée : ${chargeLabel(charge)}. Remboursez le client depuis SumUp.` : ''}`,
+      confirmLabel: 'Oui, annuler',
+      onConfirm: () => cancelOrderNow(order),
+    });
+  };
 
+  const cancelOrderNow = async (order: any) => {
+    const charge = getCharge(chargeKey(order.id));
     try {
       // Plus de suppression définitive : la commande est conservée avec le statut « Annulée »
       // (exclue du ticket Z et des listes en cours, visible dans l'historique)
@@ -791,15 +864,16 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         .update({ status: 'Annulée' })
         .eq('id', order.id)
         .not('is_paid', 'is', true)
+        .neq('status', 'Annulée')
         .select('id');
       if (error) throw error;
       if (!cancelled?.length) {
-        toast.error("Commande déjà encaissée : annulez-la depuis l'historique");
+        toast.error("Déjà encaissée ou annulée : voir l'historique");
         fetchPendingOrders(true);
         return;
       }
       toast.success("Commande annulée");
-      logAction('annulation', { orderId: order.id, details: { numero: order.order_number || null, total: order.total_price ?? null } });
+      logAction('annulation', { orderId: order.id, details: { numero: order.order_number || null, total: order.total_price ?? null, ...(charge ? { carte_debitee: charge.cents / 100, code_tpe: charge.code } : {}) } });
       setOrders(prevOrders => prevOrders.filter(o => o.id !== order.id));
     } catch (err: any) {
       console.error("Annulation refusée :", err?.code, err?.message, err?.details);
@@ -907,7 +981,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         {/* EN-TÊTE : Titre et Filtres */}
         <div className="bg-white border-b border-gray-200 p-4 lg:p-6 flex items-start justify-between gap-3 flex-shrink-0">
           <div className="flex items-center gap-3 lg:gap-6 flex-wrap min-w-0">
-            <h2 className="text-xl lg:text-2xl font-black text-secondary uppercase tracking-tight whitespace-nowrap">Suivi Commandes</h2>
+            <h2 className="text-xl lg:text-2xl font-black text-secondary uppercase tracking-tight whitespace-nowrap">Suivi</h2>
 
             <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl border border-gray-200">
               {([
@@ -917,7 +991,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                 <button
                   key={key}
                   onClick={() => { setView(key); setExpandedOrderId(null); }}
-                  className={`h-10 px-3 lg:px-4 rounded-lg font-black text-sm uppercase tracking-wide whitespace-nowrap flex items-center gap-2 transition active:scale-95 ${view === key ? 'bg-white text-secondary shadow-sm' : 'text-gray-500 hover:text-secondary'}`}
+                  className={`h-11 px-3 lg:px-4 rounded-lg font-black text-sm uppercase tracking-wide whitespace-nowrap flex items-center gap-2 transition active:scale-95 ${view === key ? 'bg-white text-secondary shadow-sm' : 'text-gray-500 hover:text-secondary'}`}
                 >
                   <Icon size={16} /> {label}
                   <span className={`min-w-6 h-6 px-1.5 rounded-full text-xs flex items-center justify-center ${count > 0 ? (key === 'livraisons' ? 'bg-purple-600 text-white' : 'bg-red-600 text-white') : 'bg-gray-200 text-gray-500'}`}>{count}</span>
@@ -928,7 +1002,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
             <div className="flex items-center gap-3 bg-gray-50 p-1.5 rounded-xl border border-gray-200 shadow-inner">
               
               <div className="flex items-center bg-white rounded-lg shadow-sm border border-gray-200 p-1">
-                <button onClick={() => changeDay(-1)} className="p-2 hover:bg-gray-100 rounded-md transition-colors active:scale-95 text-gray-600">
+                <button onClick={() => changeDay(-1)} aria-label="Jour précédent" className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 hover:bg-gray-100 rounded-md transition-colors active:scale-95 text-gray-600">
                   <ChevronLeft className="w-5 h-5" />
                 </button>
                 
@@ -939,7 +1013,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                   </span>
                 </div>
 
-                <button onClick={() => !isToday && changeDay(1)} disabled={isToday} className={`p-2 rounded-md transition-colors ${isToday ? 'opacity-30 cursor-not-allowed' : 'hover:bg-gray-100 active:scale-95 text-gray-600'}`}>
+                <button onClick={() => !isToday && changeDay(1)} disabled={isToday} aria-label="Jour suivant" className={`min-w-[44px] min-h-[44px] flex items-center justify-center p-2 rounded-md transition-colors ${isToday ? 'opacity-30 cursor-not-allowed' : 'hover:bg-gray-100 active:scale-95 text-gray-600'}`}>
                   <ChevronRight className="w-5 h-5" />
                 </button>
               </div>
@@ -952,8 +1026,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-          <HelpButton section={view === 'livraisons' ? 'livraison' : 'suivi'} className="w-10 h-10 shrink-0 bg-gray-100 text-gray-500 rounded-lg flex items-center justify-center text-[18px] font-black hover:bg-gray-200 active:scale-90 transition-all cursor-pointer" />
-          <button onClick={onClose} aria-label="Fermer" className="w-10 h-10 shrink-0 bg-red-100 text-red-600 rounded-lg flex items-center justify-center font-black hover:bg-red-200 active:scale-90 transition-all">
+          <HelpButton section={view === 'livraisons' ? 'livraison' : 'suivi'} className="w-11 h-11 shrink-0 bg-gray-100 text-gray-500 rounded-lg flex items-center justify-center text-[18px] font-black hover:bg-gray-200 active:scale-90 transition-all cursor-pointer" />
+          <button onClick={onClose} aria-label="Fermer" className="w-11 h-11 shrink-0 bg-red-100 text-red-600 rounded-lg flex items-center justify-center font-black hover:bg-red-200 active:scale-90 transition-all">
             <X size={24} />
           </button>
           </div>
@@ -981,7 +1055,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                 <thead>
                   <tr className="bg-gray-50 border-b border-gray-100 text-gray-400 font-black uppercase text-xs tracking-widest">
                     <th className="p-4 w-[100px]">Heure</th>
-                    <th className="p-4 w-[120px]">N° Cmd</th>
+                    <th className="p-4 w-[120px]">N°</th>
                     <th className="p-4">Client / Origine</th>
                     <th className="p-4 text-right w-[110px] whitespace-nowrap">Total</th>
                     <th className="p-4 text-right">Actions</th>
@@ -1071,36 +1145,37 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                             })()}
                           </td>
                           <td className="p-4 text-right font-black text-lg text-secondary whitespace-nowrap">
-                            {order.total_price.toFixed(2)} €
+                            {(Number(order.total_price) || 0).toFixed(2)} €
                           </td>
                           <td className="p-4 align-middle">
                           <div className="flex flex-wrap items-center justify-end gap-2">
-                            <button onClick={(e) => handleDeleteOrder(e, order)} className="w-10 h-10 flex items-center justify-center bg-red-100 text-red-600 rounded-lg hover:bg-red-200 active:scale-95 transition-all shadow-sm flex-shrink-0" title="Supprimer la commande">
+                            <button onClick={(e) => handleDeleteOrder(e, order)} className="w-11 h-11 flex items-center justify-center bg-red-100 text-red-600 rounded-lg hover:bg-red-200 active:scale-95 transition-all shadow-sm flex-shrink-0" title="Annuler la commande" aria-label="Annuler la commande">
                               <Trash2 size={18} />
                             </button>
-                            <div className={`w-10 h-10 rounded-lg flex items-center justify-center transition-all shadow-sm flex-shrink-0 ${expandedOrderId === order.id ? 'bg-secondary text-white' : 'bg-gray-100 text-gray-400'}`}>
+                            <div className={`w-11 h-11 rounded-lg flex items-center justify-center transition-all shadow-sm flex-shrink-0 ${expandedOrderId === order.id ? 'bg-secondary text-white' : 'bg-gray-100 text-gray-400'}`}>
                               {expandedOrderId === order.id ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
                             </div>
                             {!isPartnerOrder(myRestoId(), order) && (
-                            <button onClick={(e) => { e.stopPropagation(); handleSelectOrder(order); }} className="h-10 px-4 bg-secondary text-white rounded-lg font-black uppercase text-xs hover:bg-secondary/90 active:scale-95 transition-all shadow-sm flex items-center justify-center flex-shrink-0" title="Ouvrir en caisse">
+                            <button onClick={(e) => { e.stopPropagation(); handleSelectOrder(order); }} className="h-11 px-4 bg-secondary text-white rounded-lg font-black uppercase text-xs hover:bg-secondary/90 active:scale-95 transition-all shadow-sm flex items-center justify-center flex-shrink-0" title="Ouvrir en caisse">
                               Ouvrir
                             </button>
                             )}
                             {view === 'livraisons' ? (() => {
                               const planned = plannedDeliveryPay(order);
                               const mk = (m: 'CB' | 'Espèces') => {
-                                const main = planned ? planned === m : true;
+                                const armed = armedPay === `${order.id}:${m}`;
+                                const main = armed || (planned ? planned === m : true);
                                 return (
                                   <button
                                     key={m}
                                     onClick={(e) => handleSettleDelivery(e, order, m)}
                                     title={`Livraison payée en ${m === 'CB' ? 'CB (TPE du livreur)' : 'espèces'}`}
-                                    className={`h-10 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${main
+                                    className={`h-11 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${main
                                       ? `px-3 text-white ${m === 'CB' ? 'bg-[#04B855] hover:bg-[#039d48]' : 'bg-amber-500 hover:bg-amber-600'}`
                                       : 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
                                   >
                                     {m === 'CB' ? <CreditCard size={16} /> : <Banknote size={16} />}
-                                    {main ? `Payée ${m === 'CB' ? 'CB' : 'espèces'}` : (m === 'CB' ? 'CB' : 'Esp.')}
+                                    {armed ? armedLabel(order) : main ? `Payée ${m === 'CB' ? 'CB' : 'espèces'}` : (m === 'CB' ? 'CB' : 'Esp.')}
                                   </button>
                                 );
                               };
@@ -1110,13 +1185,13 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
                                 // Commande appli : le moyen annoncé par le client passe en premier, l'autre reste possible
                                 const planned = isApp ? plannedDeliveryPay(order) : null;
                                 const cash = (
-                                  <button key="cash" onClick={(e) => handleOpenCashPaymentModal(e, order)} className={`h-10 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'CB' ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-amber-500 text-white hover:bg-amber-600'}`} title="Payer en espèces (avec rendu)">
+                                  <button key="cash" onClick={(e) => handleOpenCashPaymentModal(e, order)} className={`h-11 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'CB' ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-amber-500 text-white hover:bg-amber-600'}`} title="Payer en espèces (avec rendu)">
                                     <Banknote size={16} /> Espèces
                                   </button>
                                 );
                                 const card = (
-                                  <button key="card" onClick={(e) => handleQuickPay(e, order)} className={`h-10 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'Espèces' ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-[#04B855] text-white hover:bg-[#039d48]'}`} title="Payer directement par CB">
-                                    <CreditCard size={16} /> CB
+                                  <button key="card" onClick={(e) => handleQuickPay(e, order)} className={`h-11 rounded-lg font-black uppercase text-xs active:scale-95 transition-all shadow-sm flex items-center gap-1 flex-shrink-0 ${planned === 'Espèces' && armedPay !== `${order.id}:card` ? 'px-2.5 bg-gray-100 text-gray-500 hover:bg-gray-200' : 'px-3 bg-[#04B855] text-white hover:bg-[#039d48]'}`} title="Payer directement par CB">
+                                    <CreditCard size={16} /> {armedPay === `${order.id}:card` ? armedLabel(order) : 'CB'}
                                   </button>
                                 );
                                 return planned === 'CB' ? [card, cash] : [cash, card];
@@ -1145,14 +1220,14 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         <div className="p-6 bg-white border-t border-gray-200 flex items-center justify-center flex-shrink-0">
             <div className="flex gap-16 items-center bg-gray-50 px-8 py-4 rounded-2xl border border-gray-200 shadow-inner">
                 <div className="flex flex-col items-center">
-                    <span className="text-gray-400 font-bold uppercase text-[10px] tracking-widest mb-1">Commandes en attente</span>
-                    <span className="text-2xl font-black text-secondary">{lectureRatee && orders.length === 0 ? '—' : orders.length}</span>
+                    <span className="text-gray-400 font-bold uppercase text-[10px] tracking-widest mb-1">{view === 'livraisons' ? 'Livraisons à régler' : 'Commandes en attente'}</span>
+                    <span className="text-2xl font-black text-secondary">{lectureRatee && orders.length === 0 ? '—' : visibleOrders.length}</span>
                 </div>
                 <div className="w-px h-10 bg-gray-300"></div>
                 <div className="flex flex-col items-center">
                     <span className="text-gray-400 font-bold uppercase text-[10px] tracking-widest mb-1">Total à encaisser</span>
                     <span className="text-3xl font-black text-orange-500">
-                        {lectureRatee && orders.length === 0 ? '—' : `${orders.reduce((acc, curr) => acc + curr.total_price, 0).toFixed(2)} €`}
+                        {lectureRatee && orders.length === 0 ? '—' : `${visibleOrders.reduce((acc, curr) => acc + (Number(curr.total_price) || 0), 0).toFixed(2)} €`}
                     </span>
                 </div>
             </div>
@@ -1182,6 +1257,37 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
             onDone={soloPayment.resolve}
           />
         )}
+
+        {/* Ticket non sorti : reste à l'écran jusqu'au toucher */}
+        <StudioSheet
+          open={printFails.length > 0}
+          zIndex={1000000}
+          title={printFails.length > 1 ? 'Tickets non imprimés' : 'Ticket non imprimé'}
+          subtitle="L'encaissement est enregistré"
+          onClose={() => setPrintFails([])}
+          footer={<>
+            <StudioButton onClick={() => setPrintFails([])}>Fermer</StudioButton>
+            <StudioButton variant="primary" onClick={retryPrints} disabled={reprinting}>{reprinting ? 'Impression…' : 'Réimprimer'}</StudioButton>
+          </>}
+        >
+          <StudioCard>
+            {printFails.map(f => (
+              <StudioRow key={f.key} label={f.label} value={f.reason || 'Non sorti'} tone="danger" />
+            ))}
+          </StudioCard>
+        </StudioSheet>
+
+        <StudioSheet
+          open={!!sheet}
+          zIndex={1000001}
+          title={sheet?.title}
+          subtitle={sheet?.text}
+          onClose={() => setSheet(null)}
+          footer={sheet?.onConfirm ? <>
+            <StudioButton onClick={() => setSheet(null)}>Retour</StudioButton>
+            <StudioButton variant="danger" onClick={() => { const run = sheet.onConfirm; setSheet(null); run?.(); }}>{sheet.confirmLabel || 'Confirmer'}</StudioButton>
+          </> : <StudioButton variant="primary" className="col-span-2" onClick={() => setSheet(null)}>Fermer</StudioButton>}
+        />
 
       </div>
     </div>,

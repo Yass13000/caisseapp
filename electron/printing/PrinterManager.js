@@ -328,9 +328,14 @@ const PrinterManager = {
 
       const printedPrinters = [];
       const failedPrinters = [];
+      // Nouvel essai après une imprimante en panne : les imprimantes déjà servies (skipGroups) ne
+      // réimpriment pas leur part du bon ; seule la part ratée repart.
+      const alreadyPrinted = Array.isArray(orderData.skipGroups) ? orderData.skipGroups.map(String) : [];
+      let groupWarning = '';
 
       for (const [physName, groupInfo] of Object.entries(itemsByPrinterName)) {
         if (!groupInfo.items || groupInfo.items.length === 0) continue;
+        if (alreadyPrinted.includes(physName)) { printedPrinters.push(physName); continue; }
 
         const groupOrderData = {
           ...orderData,
@@ -341,6 +346,7 @@ const PrinterManager = {
           const res = await PrinterManager._printSingleWindow(groupOrderData, groupInfo.printerName, mainWindow, groupInfo.role);
           if (res.success) printedPrinters.push(physName);
           else failedPrinters.push(physName);
+          if (res.warning) groupWarning = res.warning;
         } catch (e) {
           failedPrinters.push(physName);
         }
@@ -349,7 +355,9 @@ const PrinterManager = {
       return {
         success: failedPrinters.length === 0,
         printedGroups: printedPrinters,
-        failedGroups: failedPrinters
+        failedGroups: failedPrinters,
+        ...(failedPrinters.length > 0 ? { error: `Bon non sorti sur : ${failedPrinters.join(', ')}` } : {}),
+        ...(groupWarning ? { warning: groupWarning } : {})
       };
     }
 

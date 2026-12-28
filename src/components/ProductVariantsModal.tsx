@@ -190,7 +190,8 @@ const ProductVariantsModal: React.FC<ProductVariantsModalProps> = ({
           </div>
           <button 
             onClick={onClose} 
-            className="p-2 text-gray-400 hover:bg-gray-200 hover:text-secondary rounded-lg transition-colors"
+            aria-label="Fermer"
+            className="p-3 -m-1 text-gray-400 hover:bg-gray-200 hover:text-secondary rounded-lg transition-colors"
           >
             <X size={20} />
           </button>
@@ -233,7 +234,7 @@ const ProductVariantsModal: React.FC<ProductVariantsModalProps> = ({
                       {variant.variant_name}
                     </span>
                     <span className="font-black text-gray-600 text-lg">
-                      {variant.price.toFixed(2)}€
+                      {Number(variant.price ?? product.price ?? 0).toFixed(2)}€
                     </span>
                   </button>
                 ))}

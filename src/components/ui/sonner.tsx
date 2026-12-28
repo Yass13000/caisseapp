@@ -3,7 +3,9 @@ import { useTheme } from "next-themes"
 import { Toaster as Sonner, toast } from "sonner"
 
 // Une erreur doit pouvoir être lue : 0,8 s suffit pour une confirmation, pas pour « Commande déjà encaissée »
-const DUREE_ERREUR = 3000
+const DUREE_ERREUR = 5000
+// Au-dessus de toutes les fenêtres : celle du paiement (z 9999999) cachait les erreurs d'encaissement
+const AU_DESSUS = 2147483000
 const afficherErreur = toast.error
 toast.error = (message, options) => afficherErreur(message, { duration: DUREE_ERREUR, ...options })
 
@@ -17,9 +19,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       theme={theme as ToasterProps["theme"]}
       className="toaster group"
-      style={{ zIndex: 999999 }}
+      style={{ zIndex: AU_DESSUS }}
       toastOptions={{
-        style: { zIndex: 999999 },
+        style: { zIndex: AU_DESSUS },
         classNames: {
           toast:
             "group toast group-[.toaster]:bg-secondary group-[.toaster]:text-white group-[.toaster]:border-secondary group-[.toaster]:shadow-lg font-helvetica",

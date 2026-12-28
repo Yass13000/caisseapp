@@ -232,6 +232,13 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
 
   const [isLoading, setIsLoading] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  // Lecture des options ratée : on le dit et on propose de réessayer (jamais d'ajout sans les options)
+  const [loadError, setLoadError] = useState(false);
+  const [reloadSeq, setReloadSeq] = useState(0);
+  // Un seul ajout au ticket par ouverture, même si un appui et un minuteur arrivent ensemble
+  const submittedRef = useRef(false);
+  const autoNextTimerRef = useRef<any>(null);
+  useEffect(() => () => clearTimeout(autoNextTimerRef.current), []);
   const [bubbleOption, setBubbleOption] = useState<{ parentItem: CustomizationOption, childGroups: any[], baseStepId: string } | null>(null);
 
   const onAddToCartRef = useRef(onAddToCart);
@@ -299,6 +306,8 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         return;
       }
       setIsLoading(true);
+      setLoadError(false);
+      let stepsApplied = false;
 
       const rawIdStr = String(rawProductId);
       const parsed = typeof rawProductId === 'number'
@@ -421,6 +430,8 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             .select(`*, global_ingredients ( id, name, image_url, is_available )`)
             .eq('product_id', realProductId) : Promise.resolve({ data: [] })
         ]);
+        // Lecture ratée : sans ce contrôle, le produit partait au ticket sans ses options
+        if (baseRes.error || subProdRes.error || ingRes.error) throw (baseRes.error || subProdRes.error || ingRes.error);
 
         let formattedBaseSteps: StepData[] = [];
         const optionIds = new Set<string>();
@@ -476,7 +487,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             if (snap) {
               fetchedProds = snapshotGroupProducts(snap, targetSubcatId, targetCatName);
             } else if (targetSubcatId) {
-              const { data: dynProds } = await supabase
+              const { data: dynProds, error: dynErr } = await supabase
                 .from('product')
                 .select('id, name, price, image, description, is_available, sort_order')
                 .eq('subcategory_id', targetSubcatId)
@@ -485,9 +496,10 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
                 .order('sort_order', { ascending: true, nullsFirst: false })
                 .order('name', { ascending: true });
 
+              if (dynErr) throw dynErr;
               if (dynProds) fetchedProds = dynProds;
             } else if (targetCatName) {
-              const { data: dynProds } = await supabase
+              const { data: dynProds, error: dynErr } = await supabase
                 .from('product')
                 .select('id, name, price, image, description, is_available, sort_order')
                 .ilike('category', targetCatName.trim())
@@ -496,6 +508,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
                 .order('sort_order', { ascending: true, nullsFirst: false })
                 .order('name', { ascending: true });
 
+              if (dynErr) throw dynErr;
               if (dynProds) fetchedProds = dynProds;
             }
 
@@ -580,10 +593,11 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         if (optArray.length > 0 && snap) {
             subGroupsData = [...subGroupsData, ...snapshotOptionSubGroups(snap, optArray)];
         } else if (optArray.length > 0) {
-            const { data: sgOpt } = await supabase
+            const { data: sgOpt, error: sgErr } = await supabase
               .from('sub_option_groups')
               .select(`id, name, min_choices, max_choices, free_choices_count, sort_order, option_id, product_id, import_product_id, is_menu, sub_option_choices ( id, name, price, is_available, sort_order )`)
               .in('option_id', optArray);
+            if (sgErr) throw sgErr;
             if (sgOpt) subGroupsData = [...subGroupsData, ...sgOpt];
         }
 
@@ -597,7 +611,8 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         const hasValidSubGroups = finalProdGroups.some(g => formatSubGroup(g).options.length > 0);
 
         if (formattedBaseSteps.length === 0 && !hasValidSubGroups && validIngredients.length === 0) {
-            if (isMounted) { 
+            if (isMounted && !submittedRef.current) { 
+               submittedRef.current = true;
                onAddToCartRef.current(product, []); 
                onCloseRef.current(); 
             }
@@ -608,6 +623,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
           setBaseSteps(formattedBaseSteps);
           setAllSubGroups(subGroupsData);
           setIngredients(validIngredients);
+          stepsApplied = true;
 
           const allStepsToMatch = [
             ...formattedBaseSteps,
@@ -736,6 +752,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
 
       } catch (e) { 
         console.error("Erreur chargement options :", e);
+        if (isMounted && !stepsApplied) setLoadError(true);
       } finally { 
         if (isMounted) setIsLoading(false); 
       }
@@ -744,7 +761,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
     fetchRulesAndOptions();
 
     return () => { isMounted = false; };
-  }, [product?.id, initialSelections]); 
+  }, [product?.id, initialSelections, reloadSeq]); 
 
   const handleToggleSoloMode = (soloState: boolean) => {
     // Récompense fidélité : seul ou menu est fixé par le palier
@@ -874,7 +891,9 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
   }, []);
 
   const compileFinalOptionsAndSubmit = useCallback(() => {
-    if (isProcessing) return;
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    clearTimeout(autoNextTimerRef.current);
     setIsProcessing(true);
 
     setTimeout(() => {
@@ -1140,7 +1159,8 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
         });
 
         if (newSels.length >= max && currentSels.length < max) {
-           setTimeout(() => {
+           clearTimeout(autoNextTimerRef.current);
+           autoNextTimerRef.current = setTimeout(() => {
              handleNextStep();
            }, 150);
         }
@@ -1282,6 +1302,7 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
                 stepPrices.push(opt.price || 0);
                 const childGroups = allSubGroups.filter(g => parentKeyOfGroup(g) === optParentKey);
                 childGroups.forEach(cg => {
+                    if (isSoloMode && isStepHiddenInSolo(cg)) return;
                     const childSels = stepSelections[`sub_${cg.id}`] || [];
                     const subFreeCount = cg.free_choices_count || 0;
                     const subPrices = childSels.map(cOpt => cOpt.price || 0).filter(p => p > 0);
@@ -1305,12 +1326,35 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
   // Chargement terminé mais aucune étape à afficher et pas de choix Seul / Menu possible
   // (ex. erreur réseau) : on referme proprement au lieu de rester ouvert « invisible »,
   // sinon un nouvel appui sur le même produit ne faisait plus rien.
-  const nothingToShow = !isLoading && activeSteps.length === 0 && !isCategoryMenu;
+  const nothingToShow = !isLoading && !loadError && activeSteps.length === 0 && !isCategoryMenu;
   useEffect(() => {
     if (nothingToShow) onCloseRef.current();
   }, [nothingToShow]);
 
   if (isLoading || nothingToShow) return null;
+
+  // Lecture des options ratée : rien n'est ajouté au ticket, la caissière réessaie ou annule
+  if (loadError) {
+    return createPortal(
+      <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-md flex items-center justify-center font-helvetica p-4 select-none">
+        <div className="bg-white rounded-3xl shadow-2xl w-full max-w-[560px] p-8 flex flex-col gap-7">
+          <div className="text-center">
+            <h2 className="text-2xl font-black text-secondary">Options indisponibles</h2>
+            <p className="text-gray-500 font-bold text-base mt-2 break-words">{product?.name}</p>
+          </div>
+          <div className="flex gap-3">
+            <button type="button" onClick={onClose} className="flex-1 bg-red-500 text-white font-black py-4 rounded-xl active:scale-95 transition-transform cursor-pointer">
+              Annuler
+            </button>
+            <button type="button" onClick={() => setReloadSeq(n => n + 1)} className="flex-[2] bg-[#04B855] text-white font-black py-4 rounded-xl shadow-lg active:scale-95 transition-transform cursor-pointer">
+              Réessayer
+            </button>
+          </div>
+        </div>
+      </div>,
+      document.body
+    );
+  }
 
   // Produit « Seul / Menu » dont toutes les options sont réservées au menu (ex. riz, salades
   // en « Seul » par défaut) : il n'y a aucune étape en Seul, mais la fenêtre doit quand même

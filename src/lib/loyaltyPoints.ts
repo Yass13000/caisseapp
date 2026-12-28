@@ -41,9 +41,10 @@ export const getActiveRestoId = (restaurantId?: string): string | undefined => {
  * magasins du groupe s'additionnent. Restaurant seul (ou fonctions absentes) : compte = groupe
  * = le restaurant lui-même, exactement comme avant.
  */
-const scopeCache = new Map<string, Promise<{ account: string; group: string[] }>>();
+const scopeCache = new Map<string, Promise<{ account: string; group: string[]; degraded?: boolean }>>();
 
-export const getLoyaltyScope = (restoId?: string): Promise<{ account?: string; group: string[] }> => {
+/** degraded : la franchise n'a pas pu être lue (réseau) ; le résultat ne vaut que pour ce magasin seul */
+export const getLoyaltyScope = (restoId?: string): Promise<{ account?: string; group: string[]; degraded?: boolean }> => {
   if (!restoId) return Promise.resolve({ account: undefined, group: [] });
   let cached = scopeCache.get(restoId);
   if (!cached) {
@@ -54,6 +55,12 @@ export const getLoyaltyScope = (restoId?: string): Promise<{ account?: string; g
           supabase.rpc('franchise_account_id', { p_restaurant_id: restoId }),
           supabase.rpc('franchise_group_ids', { p_restaurant_id: restoId }),
         ]);
+        // Fonctions absentes de la base : restaurant seul, c'est la réponse normale (gardée 10 min)
+        const missing = (e: any) => !!e && ['PGRST202', '42883'].includes(e.code);
+        if (missing(acc.error) || missing(grp.error)) {
+          setTimeout(() => scopeCache.delete(restoId), 10 * 60_000);
+          return alone;
+        }
         if (acc.error || grp.error) throw new Error('scope');
         const account = typeof acc.data === 'string' ? acc.data : restoId;
         const ids = Array.isArray(grp.data) ? grp.data.filter((x: any) => typeof x === 'string') : [];
@@ -61,9 +68,9 @@ export const getLoyaltyScope = (restoId?: string): Promise<{ account?: string; g
         setTimeout(() => scopeCache.delete(restoId), 10 * 60_000);
         return { account, group: Array.from(new Set([restoId, account, ...ids])) };
       } catch {
-        // Réseau ou fonction indisponible : comportement d'un restaurant seul, nouvel essai dans 1 min
-        setTimeout(() => scopeCache.delete(restoId), 60000);
-        return alone;
+        // Réseau indisponible : magasin seul pour cet appel, signalé, et relu dès l'appel suivant
+        setTimeout(() => scopeCache.delete(restoId), 0);
+        return { ...alone, degraded: true };
       }
     })();
     scopeCache.set(restoId, cached);
@@ -74,7 +81,8 @@ export const getLoyaltyScope = (restoId?: string): Promise<{ account?: string; g
 /**
  * Solde d'un client : restaurant actif, ou tous les magasins de sa franchise
  */
-export const getUserLoyaltyBalance = async (userId: string, restaurantId?: string): Promise<number> => {
+/** strict : une lecture impossible lève une erreur au lieu de renvoyer 0 (0 = vraiment aucun point) */
+export const getUserLoyaltyBalance = async (userId: string, restaurantId?: string, strict = false): Promise<number> => {
   if (!userId) return 0;
 
   try {
@@ -86,7 +94,8 @@ export const getUserLoyaltyBalance = async (userId: string, restaurantId?: strin
       .eq('user_id', userId);
 
     if (activeRestoId) {
-      const { group } = await getLoyaltyScope(activeRestoId);
+      const { group, degraded } = await getLoyaltyScope(activeRestoId);
+      if (degraded && strict) throw new Error('scope');
       query = group.length > 1 ? query.in('restaurant_id', group) : query.eq('restaurant_id', activeRestoId);
     }
 
@@ -94,6 +103,7 @@ export const getUserLoyaltyBalance = async (userId: string, restaurantId?: strin
 
     if (error) {
       console.error('Erreur lecture loyalty_points:', error);
+      if (strict) throw error;
       return 0;
     }
 
@@ -109,6 +119,7 @@ export const getUserLoyaltyBalance = async (userId: string, restaurantId?: strin
     return Math.max(0, balance);
   } catch (error) {
     console.error('Erreur getUserLoyaltyBalance:', error);
+    if (strict) throw error;
     return 0;
   }
 };
