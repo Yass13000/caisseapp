@@ -8,6 +8,7 @@ import { ClientOrderHistory } from '@/components/ClientOrderHistory';
 import { getLoyaltyScope } from '@/lib/loyaltyPoints';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { NumPadInput } from '@/components/NumPadInput';
+import { chercherAdresses, distanceLivraisonKm, type Adresse } from '@/lib/rechercheAdresse';
 
 const CLIENT_PROFILE_COLUMNS = 'id, restaurant_id, customer_name, phone, email, address, address_complement, blocked, created_at';
 const CONFIG_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -82,58 +83,14 @@ const generateUUID = () => {
   });
 };
 
-const splitAddress = (fullAddress: string) => {
-  if (!fullAddress) return { num: '', street: '' };
-  const clean = fullAddress.trim();
-  const match = clean.match(/^(\d+(?:bis|ter|q|a|b|c)?)\s+(.*)/i);
-  if (match) {
-    return { num: match[1], street: match[2] };
-  }
-  return { num: '', street: clean }; 
-};
-
-// Recherche d'adresse (API Adresse du gouvernement) limitée autour du restaurant.
-// L'API classe d'abord les adresses proches du point lat/lon ; on retire ensuite
-// celles qui sont au-delà du rayon (zone de livraison la plus large + 3 km de marge).
+// Recherche et distance par la route : src/lib/rechercheAdresse.ts, identique à l'appli client.
+// Ici on montre ce que le client ne voit pas : numéro absent de la base, adresse à vérifier.
 const ADDRESS_API = 'https://data.geopf.fr/geocodage/search';
 const DEFAULT_RADIUS_KM = 20;
-
-const searchAddresses = async (
-  text: string,
-  opts: { limit: number; autocomplete?: boolean; center?: { lat: number; lng: number } | null; radiusKm?: number | null }
-): Promise<any[]> => {
-  const { limit, autocomplete = false, center = null, radiusKm = null } = opts;
-  const params = new URLSearchParams({ q: text, limit: String(center ? Math.max(limit, 15) : limit) });
-  if (autocomplete) params.set('autocomplete', '1');
-  if (center) {
-    params.set('lat', String(center.lat));
-    params.set('lon', String(center.lng));
-  }
-  const res = await fetch(`${ADDRESS_API}?${params.toString()}`);
-  const data = await res.json();
-  const features: any[] = data?.features || [];
-  if (!center) return features.slice(0, limit);
-  const withDistance = features.map((f) => {
-    const [lng, lat] = f.geometry.coordinates;
-    return { ...f, _distanceKm: calculateDistance(center.lat, center.lng, lat, lng) };
-  });
-  const maxKm = radiusKm && radiusKm > 0 ? radiusKm : DEFAULT_RADIUS_KM;
-  return withDistance
-    .filter((f) => f._distanceKm <= maxKm)
-    .sort((a, b) => a._distanceKm - b._distanceKm)
-    .slice(0, limit);
-};
-
-const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number) => {
-  const R = 6371; 
-  const dLat = (lat2 - lat1) * (Math.PI / 180);
-  const dLon = (lon2 - lon1) * (Math.PI / 180);
-  const a = 
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c; 
-};
+const noteDe = (a: Adresse) => (a.introuvable
+  ? (a.approche ? `n° ${a.numero} introuvable, placé au ${a.approche}` : `n° ${a.numero} introuvable, placé au milieu de la rue`)
+  : a.doute ? 'adresse à vérifier' : '');
+const kmTexte = (d: number) => `${d.toFixed(1).replace('.', ',')} km`;
 
 export const DeliveryModalCaisse = ({ 
   isOpen, 
@@ -156,8 +113,8 @@ export const DeliveryModalCaisse = ({
   const [textSearch, setTextSearch] = useState('');
 
   // États Formulaire Client
-  const [streetNumber, setStreetNumber] = useState('');
-  const [streetName, setStreetName] = useState('');
+  // Numéro et rue dans le même champ
+  const [address, setAddress] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [additionalInfo, setAdditionalInfo] = useState('');
@@ -173,13 +130,16 @@ export const DeliveryModalCaisse = ({
   // Géolocalisation & Calcul
   const [isCheckingDistance, setIsCheckingDistance] = useState(false);
   const [isEligible, setIsEligible] = useState(false);
-  const [calcStatus, setCalcStatus] = useState<{msg: string, isError: boolean} | null>(null);
+  const [calcStatus, setCalcStatus] = useState<{msg: string, isError: boolean, isWarning?: boolean} | null>(null);
 
   // Suggestions d'adresse
-  const [query, setQuery] = useState('');
-  const [suggestions, setSuggestions] = useState<any[]>([]);
+  const [suggestions, setSuggestions] = useState<Adresse[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const addressInputRef = useRef<HTMLInputElement>(null);
+  // Seuls la dernière recherche et le dernier calcul comptent : une réponse en retard est ignorée
+  const searchIdRef = useRef(0);
+  const calcIdRef = useRef(0);
 
   // Clients Supabase
   const [clients, setClients] = useState<any[]>([]);
@@ -188,10 +148,10 @@ export const DeliveryModalCaisse = ({
   // Resto & Zones
   const [restoCoords, setRestoCoords] = useState<{lat: number, lng: number} | null>(null);
   const [deliveryZones, setDeliveryZones] = useState<any[]>([]);
-  // Rayon de recherche : zone de livraison la plus large + 3 km (pour voir aussi les adresses juste hors zone)
+  // Recherche bien plus large que la livraison : une adresse hors zone doit se trouver et s'annoncer
   const searchRadiusKm = deliveryZones.length
-    ? Math.max(...deliveryZones.map((z: any) => parseFloat(z.max_distance_km) || 0)) + 3
-    : null;
+    ? Math.max(DEFAULT_RADIUS_KM, Math.max(...deliveryZones.map((z: any) => parseFloat(z.max_distance_km) || 0)) + 3)
+    : DEFAULT_RADIUS_KM;
   const [isRestoGeolocated, setIsRestoGeolocated] = useState<boolean>(false);
 
   // Synchronisation des données initiales (sans relancer de requêtes Supabase)
@@ -204,10 +164,7 @@ export const DeliveryModalCaisse = ({
     setFee(initialData.fee || 0);
 
     if (initialData.address) {
-      const { num, street } = splitAddress(initialData.address);
-      setStreetNumber(num);
-      setStreetName(street);
-      setQuery(street);
+      setAddress(initialData.address);
       setIsEligible(true);
     }
   }, [initialData]);
@@ -358,83 +315,26 @@ export const DeliveryModalCaisse = ({
     setPhone(dialPadValue);
     // Nom déjà noté sur le ticket (sans fiche client) : gardé, pas besoin de le retaper
     setName(initialData?.name && !initialData?.client_id ? String(initialData.name) : '');
-    setStreetNumber('');
-    setStreetName('');
-    setQuery('');
+    stopAddressWork();
+    setAddress('');
     setAdditionalInfo('');
     setFee(0);
     setIsEligible(false);
     setCalcStatus(null);
   };
 
-  const handleSelectExistingClient = async (client: any) => {
-    setMissing({});
-    setIsCreatingNew(false);
-    setSelectedClientId(client.id);
-    const fullName = (client.customer_name || `${client.first_name || ''} ${client.last_name || ''}`).trim();
-    setName(fullName);
-    setPhone(client.phone || '');
-    setDialPadValue(client.phone || '');
-    setAdditionalInfo(client.address_complement || '');
-
-    if (client.address) {
-      const { num, street } = splitAddress(client.address);
-      setStreetNumber(num);
-      setStreetName(street);
-      setQuery(street);
-
-      setIsCheckingDistance(true);
-      setCalcStatus({ msg: "Vérification adresse...", isError: false });
-      
-      try {
-        // Adresse déjà connue : on garde la plus proche du restaurant (sans couper par distance)
-        const found = await searchAddresses(client.address.trim(), { limit: 1, center: restoCoords, radiusKm: 1000 });
-        
-        if (found.length > 0) {
-          const [lng, lat] = found[0].geometry.coordinates;
-          processCalculations(lat, lng);
-        } else {
-          setCalcStatus({ msg: "Adresse introuvable sur le GPS.", isError: true });
-          setIsEligible(false);
-          setIsCheckingDistance(false);
-        }
-      } catch (e) {
-        setCalcStatus({ msg: "Erreur réseau GPS.", isError: true });
-        setIsCheckingDistance(false);
-      }
-    } else {
-      setStreetNumber('');
-      setStreetName('');
-      setQuery('');
-      setIsEligible(false);
-      setFee(0);
-      setCalcStatus({ msg: "Aucune adresse enregistrée pour ce client.", isError: true });
-    }
-  };
-
-  const handleSearchAPI = (text: string) => {
-    setQuery(text);
-    setStreetName(text);
-    setIsEligible(false);
-    setCalcStatus(null);
-    
+  // Abandonne la recherche et le calcul en cours (autre client, adresse retapée)
+  const stopAddressWork = () => {
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
-    if (text.length < 3) {
-      setSuggestions([]);
-      setShowSuggestions(false);
-      return;
-    }
-
-    searchTimeoutRef.current = setTimeout(async () => {
-      try {
-        const found = await searchAddresses(text, { limit: 5, autocomplete: true, center: restoCoords, radiusKm: searchRadiusKm });
-        setSuggestions(found);
-        setShowSuggestions(true);
-      } catch (err) { console.error("Erreur API Gouv", err); }
-    }, 300);
+    searchIdRef.current++;
+    calcIdRef.current++;
+    setSuggestions([]);
+    setShowSuggestions(false);
+    setIsCheckingDistance(false);
   };
 
-  const processCalculations = (lat: number, lng: number, forceLabel?: string) => {
+  const processCalculations = async (point: { lat: number; lng: number }, note = '') => {
+    const calcul = ++calcIdRef.current;
     if (!restoCoords) {
       setIsEligible(true);
       setFee(0);
@@ -443,13 +343,16 @@ export const DeliveryModalCaisse = ({
       return;
     }
 
-    const distance = calculateDistance(restoCoords.lat, restoCoords.lng, lat, lng);
-    
+    setIsCheckingDistance(true);
+    const { km: distance, parRoute } = await distanceLivraisonKm(restoCoords, point);
+    if (calcul !== calcIdRef.current) return;
+    setIsCheckingDistance(false);
+    const detail = [kmTexte(distance) + (parRoute ? '' : " à vol d'oiseau"), note].filter(Boolean).join(' · ');
+
     if (deliveryZones.length === 0) {
       setIsEligible(true);
       setFee(0);
-      setCalcStatus({ msg: `Distance: ${distance.toFixed(1)} km. Aucune zone configurée.`, isError: true });
-      setIsCheckingDistance(false);
+      setCalcStatus({ msg: `Aucune zone configurée · ${detail}`, isError: true });
       return;
     }
 
@@ -458,66 +361,101 @@ export const DeliveryModalCaisse = ({
     if (zone) {
       setFee(parseFloat(zone.delivery_fee) || 0);
       setIsEligible(true);
-      setCalcStatus({ msg: `✅ ${forceLabel || 'Adresse validée'} ! Distance: ${distance.toFixed(1)} km`, isError: false });
-      toast.success("Zone validée !", { duration: 800 });
+      setCalcStatus({ msg: detail, isError: false, isWarning: !!note || !parRoute });
     } else {
       setIsEligible(false);
       setFee(0);
-      setCalcStatus({ msg: `❌ Hors zone de livraison (${distance.toFixed(1)} km)`, isError: true });
+      setCalcStatus({ msg: `Hors zone de livraison · ${detail}`, isError: true });
       toast.error("Hors zone de livraison", { duration: 800 });
     }
-    
-    setIsCheckingDistance(false);
   };
 
-  const handleForceCalculation = async () => {
-    const addressToTest = `${streetNumber.trim()} ${query.trim()}`.trim();
-    if (!addressToTest) return toast.error("Veuillez saisir une adresse.", { duration: 800 });
-
+  // Adresse écrite (fiche client, bouton de recalcul) : on la localise puis on calcule
+  const locateAddress = async (text: string) => {
+    stopAddressWork();
+    const calcul = calcIdRef.current;
     setIsCheckingDistance(true);
-    setCalcStatus({ msg: "Recherche GPS...", isError: false });
-
+    setCalcStatus({ msg: "Vérification adresse...", isError: false });
     try {
-      // La plus proche du restaurant parmi les adresses trouvées (sans couper : le calcul dira « hors zone »)
-      const found = await searchAddresses(addressToTest, { limit: 1, center: restoCoords, radiusKm: 1000 });
-      
-      if (found.length > 0) {
-        const [lng, lat] = found[0].geometry.coordinates;
-        processCalculations(lat, lng, "Calcul forcé réussi");
+      // Sans couper par distance : le calcul dira « hors zone »
+      const [found] = await chercherAdresses(text, { centre: restoCoords, rayonKm: 1000, limite: 1 });
+      if (calcul !== calcIdRef.current) return;
+      if (found) {
+        await processCalculations(found, noteDe(found));
       } else {
-        setCalcStatus({ msg: "Adresse introuvable sur le GPS.", isError: true });
-        toast.error("Adresse introuvable", { duration: 800 });
+        setCalcStatus({ msg: "Adresse introuvable", isError: true });
         setIsEligible(false);
         setIsCheckingDistance(false);
       }
     } catch (e) {
-      setCalcStatus({ msg: "Erreur GPS.", isError: true });
-      toast.error("Erreur GPS", { duration: 800 });
+      if (calcul !== calcIdRef.current) return;
+      setCalcStatus({ msg: "Erreur réseau GPS", isError: true });
       setIsCheckingDistance(false);
     }
   };
 
-  const handleSelectAddress = async (feature: any) => {
-    setMissing(m => ({ ...m, address: false }));
-    setShowSuggestions(false);
-    setIsCheckingDistance(true);
-    setCalcStatus(null);
-    
-    try {
-      const [lng, lat] = feature.geometry.coordinates;
-      const fullAddressLabel = feature.properties.label;
-      
-      const { num, street } = splitAddress(fullAddressLabel);
-      if (num && !streetNumber) setStreetNumber(num);
-      
-      setQuery(street || fullAddressLabel);
-      setStreetName(street || fullAddressLabel);
+  const handleSelectExistingClient = (client: any) => {
+    setMissing({});
+    setIsCreatingNew(false);
+    setSelectedClientId(client.id);
+    const fullName = (client.customer_name || `${client.first_name || ''} ${client.last_name || ''}`).trim();
+    setName(fullName);
+    setPhone(client.phone || '');
+    setDialPadValue(client.phone || '');
+    setAdditionalInfo(client.address_complement || '');
+    setIsEligible(false);
+    setFee(0);
 
-      processCalculations(lat, lng);
-    } catch (error) {
-      toast.error("Erreur de vérification", { duration: 800 });
-      setIsCheckingDistance(false);
-    } 
+    if (client.address) {
+      setAddress(client.address);
+      void locateAddress(client.address.trim());
+    } else {
+      stopAddressWork();
+      setAddress('');
+      setCalcStatus({ msg: "Aucune adresse enregistrée pour ce client.", isError: true });
+    }
+  };
+
+  const handleSearchAPI = (text: string) => {
+    stopAddressWork();
+    setAddress(text);
+    setIsEligible(false);
+    setCalcStatus(null);
+    if (text.trim().length < 3) return;
+
+    const recherche = searchIdRef.current;
+    searchTimeoutRef.current = setTimeout(async () => {
+      try {
+        const found = await chercherAdresses(text, { centre: restoCoords, rayonKm: searchRadiusKm, limite: 5 });
+        if (recherche !== searchIdRef.current) return;
+        setSuggestions(found);
+        setShowSuggestions(true);
+      } catch (err) {
+        if (recherche !== searchIdRef.current) return;
+        setCalcStatus({ msg: "Recherche d'adresse indisponible", isError: true });
+      }
+    }, 300);
+  };
+
+  const handleForceCalculation = () => {
+    if (!address.trim()) return toast.error("Veuillez saisir une adresse.", { duration: 800 });
+    void locateAddress(address.trim());
+  };
+
+  const handleSelectAddress = (choix: Adresse) => {
+    setMissing(m => ({ ...m, address: false }));
+    stopAddressWork();
+    // Rue choisie sans numéro : le curseur se place devant pour l'ajouter
+    if (!choix.lieu && !choix.numero) {
+      setAddress(` ${choix.nom} ${choix.detail.replace(/^\d{5}\s*/, '')}`);
+      setIsEligible(false);
+      setCalcStatus({ msg: "Ajoutez le numéro", isError: false, isWarning: true });
+      addressInputRef.current?.focus();
+      requestAnimationFrame(() => addressInputRef.current?.setSelectionRange(0, 0));
+      return;
+    }
+    setAddress(choix.adresse);
+    void processCalculations(choix, noteDe(choix));
   };
 
   // Sauvegarde manuelle de la fiche client
@@ -525,7 +463,7 @@ export const DeliveryModalCaisse = ({
     if (!name.trim()) return toast.error("Le nom du client est requis.", { duration: 1000 });
 
     setIsSavingProfile(true);
-    const fullAddress = `${streetNumber.trim()} ${streetName.trim()}`.trim();
+    const fullAddress = address.trim();
     const cleanPhone = phone.replace(/\s+/g, '');
     const cleanComplement = additionalInfo.trim();
     const activeRestoId = getActiveRestaurantId() || localStorage.getItem('pos_restaurant_id') || RESTAURANT_ID;
@@ -589,11 +527,13 @@ export const DeliveryModalCaisse = ({
 
   const handleFinalize = async () => {
     if (isFinalizingRef.current) return;
-    const fullAddress = `${streetNumber.trim()} ${streetName.trim()}`.trim();
+    // Frais pas encore calculés : on ne valide pas avec l'ancien montant
+    if (isCheckingDistance) return toast.info("Calcul des frais en cours", { duration: 1000 });
+    const fullAddress = address.trim();
     const nowMissing = {
       name: !name.trim(),
       phone: !phone.trim(),
-      address: !fullAddress || (!streetName && !isEligible),
+      address: !fullAddress,
     };
     if (nowMissing.name || nowMissing.phone || nowMissing.address) {
       setMissing(nowMissing);
@@ -818,7 +758,7 @@ export const DeliveryModalCaisse = ({
                       </button>
 
                       <button 
-                        onClick={() => { setSelectedClientId(null); setIsCreatingNew(false); }}
+                        onClick={() => { stopAddressWork(); setSelectedClientId(null); setIsCreatingNew(false); }}
                         className="text-[10px] font-black uppercase text-gray-400 hover:text-red-500 bg-gray-100 px-2 py-1 rounded"
                       >
                         Changer
@@ -852,36 +792,31 @@ export const DeliveryModalCaisse = ({
                   <div className="space-y-1">
                     <label className={`text-[10px] font-bold uppercase ${missing.address ? 'text-red-500' : 'text-gray-400'}`}>Adresse (Numéro + Rue) *</label>
                     <div className="flex gap-2">
-                      <NumPadInput
-                        mode="street"
-                        label="Numéro de rue"
-                        placeholder="N°" 
-                        value={streetNumber} 
-                        onChange={v => { setStreetNumber(v); if (missing.address) setMissing(m => ({ ...m, address: false })); }}
-                        className={`${missing.address ? 'livraison-missing ' : ''}w-16 bg-gray-50 border font-bold text-center text-sm h-10 rounded-lg focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-700' : isAddressError ? 'border-red-500 bg-red-50 text-red-700' : 'border-gray-200'}`}
-                      />
                       <div className="flex-1 relative">
                         <input 
-                          placeholder="Tapez l'adresse..."
-                          value={query}
+                          ref={addressInputRef}
+                          placeholder="Numéro et rue"
+                          value={address}
+                          autoComplete="off"
                           onChange={e => { handleSearchAPI(e.target.value); if (missing.address) setMissing(m => ({ ...m, address: false })); }}
-                          className={`${missing.address ? 'livraison-missing ' : ''}w-full bg-gray-50 border h-10 rounded-lg px-3 font-bold text-sm focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-800' : isAddressError ? 'border-red-500 bg-red-50 text-red-800' : 'border-gray-200'}`}
+                          onKeyDown={e => { if (e.key === 'Enter' && showSuggestions && suggestions[0]) handleSelectAddress(suggestions[0]); }}
+                          className={`${missing.address ? 'livraison-missing ' : ''}w-full bg-gray-50 border h-10 rounded-lg px-3 pr-9 font-bold text-sm focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-800' : isAddressError ? 'border-red-500 bg-red-50 text-red-800' : 'border-gray-200'}`}
                         />
-                        {isCheckingDistance && <Loader2 className="absolute right-3 top-2.5 w-4 h-4 animate-spin text-gray-400"/>}
+                        {isCheckingDistance && <Loader2 className="absolute right-3 top-3 w-4 h-4 animate-spin text-gray-400"/>}
                         
-                        {showSuggestions && suggestions.length === 0 && query.length >= 3 && restoCoords && (
+                        {showSuggestions && suggestions.length === 0 && address.trim().length >= 3 && (
                           <div className="absolute top-[42px] left-0 w-full bg-white border border-gray-200 rounded-lg shadow-xl z-50 px-3 py-2 text-[11px] font-bold text-gray-400">
-                            Aucune adresse trouvée autour du restaurant ({searchRadiusKm ? Math.round(searchRadiusKm) : DEFAULT_RADIUS_KM} km)
+                            Aucune adresse trouvée
                           </div>
                         )}
                         {showSuggestions && suggestions.length > 0 && (
-                          <ul className="absolute top-[42px] left-0 w-full bg-white border border-gray-200 rounded-lg shadow-xl z-50 overflow-hidden">
-                            {suggestions.map((feature, i) => (
-                              <li key={i} onClick={() => handleSelectAddress(feature)} className="px-3 py-2 hover:bg-gray-50 cursor-pointer border-b border-gray-50">
-                                <div className="font-bold text-xs text-secondary">{feature.properties.name}</div>
+                          <ul className="absolute top-[42px] left-0 w-full max-h-64 bg-white border border-gray-200 rounded-lg shadow-xl z-50 overflow-y-auto">
+                            {suggestions.map((a) => (
+                              <li key={a.id} onClick={() => handleSelectAddress(a)} className="px-3 py-2 hover:bg-gray-50 cursor-pointer border-b border-gray-50">
+                                <div className="font-bold text-xs text-secondary">{a.nom}</div>
                                 <div className="text-[10px] text-gray-400">
-                                  {feature.properties.postcode} {feature.properties.city}
-                                  {typeof feature._distanceKm === 'number' ? ` · ${feature._distanceKm.toFixed(1)} km` : ''}
+                                  {a.detail}
+                                  {noteDe(a) && <span className="text-amber-600 font-bold"> · {noteDe(a)}</span>}
                                 </div>
                               </li>
                             ))}
@@ -899,8 +834,8 @@ export const DeliveryModalCaisse = ({
                   </div>
 
                   {calcStatus && (
-                    <div className={`text-[11px] font-bold px-3 py-1.5 rounded flex items-center gap-1.5 border ${calcStatus.isError ? 'bg-red-50 text-red-600 border-red-200' : 'bg-green-50 text-green-700 border-green-200'}`}>
-                      {calcStatus.isError ? <AlertTriangle className="w-3.5 h-3.5"/> : <Check className="w-3.5 h-3.5"/>}
+                    <div className={`text-[11px] font-bold px-3 py-1.5 rounded flex items-center gap-1.5 border ${calcStatus.isError ? 'bg-red-50 text-red-600 border-red-200' : calcStatus.isWarning ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-green-50 text-green-700 border-green-200'}`}>
+                      {calcStatus.isError || calcStatus.isWarning ? <AlertTriangle className="w-3.5 h-3.5 shrink-0"/> : <Check className="w-3.5 h-3.5 shrink-0"/>}
                       {calcStatus.msg}
                     </div>
                   )}
