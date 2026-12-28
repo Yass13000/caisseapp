@@ -97,6 +97,12 @@ const recover = async (): Promise<string | null> => {
   return activeToken();
 };
 
+/**
+ * Jeton de cet appareil pour nos propres serveurs (terminaux de paiement). null : pas de badge, sans attendre.
+ * Fonction présente dans Borne et Caisse seulement : les autres applications n'ont pas de terminal.
+ */
+export const deviceToken = async (): Promise<string | null> => (mine() ? activeToken() || (await recover()) : null);
+
 /** Entoure le fetch de Supabase. Ne touche ni aux utilisateurs connectés, ni aux fichiers. */
 export const badgeFetch = (o: Options, base: typeof fetch = (i, n) => fetch(i, n)): typeof fetch => {
   options = o;

@@ -2,6 +2,8 @@
 // La caisse ne parle jamais à SumUp directement : elle passe par le serveur (/api/sumup-readers),
 // qui garde la clé SumUp du restaurant. Ici : réglages locaux de cette caisse + appels au serveur.
 
+import { deviceToken } from '@/lib/deviceBadge';
+
 export interface SoloReader {
   id: string;
   name: string;
@@ -94,6 +96,8 @@ const call = async <T,>(action: string, payload: Record<string, unknown> = {}, t
   const resto = restaurantId();
   if (!resto) throw new SoloError('Caisse non reliée à un restaurant.');
 
+  // Preuve que la demande vient d'un appareil de ce restaurant (sans badge : rien n'est envoyé en plus)
+  const badge = await deviceToken().catch(() => null);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
@@ -101,7 +105,7 @@ const call = async <T,>(action: string, payload: Record<string, unknown> = {}, t
     res = await fetch(`${url}/api/sumup-readers`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, restaurant_id: resto, ...(key ? { pos_key: key } : {}), ...payload }),
+      body: JSON.stringify({ action, restaurant_id: resto, ...(key ? { pos_key: key } : {}), ...(badge ? { badge } : {}), ...payload }),
       signal: controller.signal,
     });
   } catch {
