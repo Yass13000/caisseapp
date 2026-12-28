@@ -128,7 +128,7 @@ const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId 
       )}
 
       <StudioCard>
-        <StudioRow label="Cette caisse" value={tillAllowed ? 'Autorisée' : 'À autoriser'} tone={tillAllowed ? 'ok' : 'warn'} onClick={() => setQrOpen(true)} />
+        <StudioRow label="Cette caisse" value={tillAllowed ? 'Autorisée' : connected ? 'À autoriser' : 'Connexion…'} tone={tillAllowed ? 'ok' : connected ? 'warn' : 'idle'} onClick={() => setQrOpen(true)} />
       </StudioCard>
 
       <StudioSheet open={qrOpen} zIndex={SHEET_Z} title={tillAllowed ? 'Caisse autorisée' : 'Autoriser cette caisse'} subtitle="À scanner dans l'admin" onClose={() => setQrOpen(false)}>

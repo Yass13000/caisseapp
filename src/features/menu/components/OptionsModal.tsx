@@ -1377,16 +1377,16 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
       <div className="bg-[#F3F4F6] w-full h-full flex flex-col overflow-hidden select-none">
         
         {/* Header */}
-        <div className="bg-white border-b border-gray-200 shadow-sm p-4 flex-shrink-0 flex items-center justify-between">
-          <div className="flex items-center gap-6">
+        <div className="bg-white border-b border-gray-200 shadow-sm p-4 flex-shrink-0 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4 xl:gap-6 min-w-0">
             <button onClick={onClose} className="bg-red-500 text-white font-black px-6 py-3.5 rounded-xl uppercase tracking-wider active:scale-95 transition-transform text-sm cursor-pointer">
               Annuler
             </button>
             <HelpButton section="commande" className="w-12 h-12 rounded-xl bg-gray-100 text-gray-500 text-[20px] font-black flex items-center justify-center hover:bg-gray-200 active:scale-95 transition-transform cursor-pointer flex-shrink-0" />
             <div className="h-10 w-px bg-gray-200"></div>
 
-            <h2 className="text-2xl font-black text-secondary uppercase tracking-widest flex items-center gap-4">
-              Options : {displayName}
+            <h2 className="text-lg xl:text-2xl font-black text-secondary uppercase tracking-wider xl:tracking-widest leading-tight flex items-center gap-4 min-w-0">
+              <span className="min-w-0 line-clamp-2">Options : {displayName}</span>
               {!stepData.isIngredientStep && (stepData.free_choices_count ?? 0) > 0 && (
                   <span className="text-sm text-white font-bold bg-[#04B855] px-3 py-1.5 rounded-lg shadow-sm tracking-normal whitespace-nowrap">
                       {stepData.free_choices_count === 1 ? '1er choix offert' : `${stepData.free_choices_count} choix offerts`}
@@ -1395,10 +1395,10 @@ const OptionsModal = ({ product, onAddToCart, onClose, initialSelections }: any)
             </h2>
           </div>
 
-          <div className="flex items-center gap-6">
-             <div className="text-right">
+          <div className="flex items-center gap-4 xl:gap-6 flex-shrink-0">
+             <div className="text-right whitespace-nowrap">
                 <p className="text-gray-400 font-bold text-xs uppercase">Total Produit</p>
-                <p className="text-3xl font-black text-primary">{total.toFixed(2)} €</p>
+                <p className="text-2xl xl:text-3xl font-black text-primary">{total.toFixed(2)} €</p>
              </div>
 
              <div className="flex items-center gap-3">

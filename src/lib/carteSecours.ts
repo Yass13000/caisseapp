@@ -64,6 +64,8 @@ const relire = async (cle: string): Promise<Response | null> => {
 // Panne constatée : la copie est servie tout de suite, sans refaire patienter à chaque écran. La base est
 // réessayée en silence toutes les 10 s ; dès qu'elle répond, les lectures repassent en direct.
 let panne = false;
+/** La carte affichée vient de la copie gardée : la base ne répond pas en ce moment */
+export const carteEnPanne = (): boolean => panne;
 /** La base répond de nouveau après une copie servie : l'écran relit la carte. Au plus toutes les 5 min (connexion lente) */
 export const CARTE_A_RELIRE = 'carte_a_relire';
 let redite = 0;

@@ -32,6 +32,7 @@ import { getCurrentUser, logAction } from '@/lib/staff';
 import { CancelPaidOrderSheet } from '@/components/PaidOrderSheets';
 import { cancelBlockReason, correctBlockReason, fetchOpenSession, fetchCorrections, isKitchenDone, euros, totalOf } from '@/lib/paidOrderCorrection';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { LectureRatee } from '@/components/LectureRatee';
 
 const getSecureSetting = (key: string, defaultValue: any) => {
   if ((window as any).electronAPI?.getSetting) return (window as any).electronAPI.getSetting(key, defaultValue);
@@ -94,6 +95,7 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
   const [corrections, setCorrections] = useState<Map<string, any[]>>(new Map());
   const actionBusyRef = useRef(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [lectureRatee, setLectureRatee] = useState(false);
   const [expandedOrderId, setExpandedOrderId] = useState<string | number | null>(null);
   const [optionGroupMapping, setOptionGroupMapping] = useState<Record<string, string>>({});
   const [orderTypesMap, setOrderTypesMap] = useState<Record<string, string>>({});
@@ -205,9 +207,13 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
 
       if (error) throw error;
       setOrders(data || []);
+      setLectureRatee(false);
       setCorrections(await fetchCorrections((data || []).filter((o: any) => o.corrected_at).map((o: any) => o.id)));
       setOpenSessionId(await fetchOpenSession(activeRestoId));
     } catch {
+      // Les ventes d'un autre jour ne restent pas affichées sous la date demandée
+      setOrders([]);
+      setLectureRatee(true);
       toast.error("Erreur lors du chargement de l'historique");
     } finally {
       setIsLoading(false);
@@ -883,6 +889,8 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
               <div className="animate-spin rounded-full h-12 w-12 border-b-4 border-primary"></div>
               <p className="text-gray-400 font-bold text-base">Recherche des tickets...</p>
             </div>
+          ) : lectureRatee && orders.length === 0 ? (
+            <LectureRatee onRetry={fetchHistory} />
           ) : filteredOrders.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-gray-400">
               <Search size={60} className="mb-4 opacity-20" />

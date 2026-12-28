@@ -5,6 +5,7 @@ import { X, Package, Search, ChevronDown, ChevronRight, Layers, AlertOctagon, Li
 import { supabase, getActiveRestaurantId } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { LectureRatee } from '@/components/LectureRatee';
 
 interface StockItem {
   id: number | string;
@@ -32,6 +33,7 @@ const StockModal = ({ onClose }: StockModalProps) => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [lectureRatee, setLectureRatee] = useState(false);
 
   useEffect(() => {
     loadStock();
@@ -150,8 +152,10 @@ const StockModal = ({ onClose }: StockModalProps) => {
       }
 
       setItems([...formattedProducts, ...formattedOptions, ...formattedSubOptions]);
+      setLectureRatee(false);
     } catch (e: any) {
       console.error(e);
+      setLectureRatee(true);
       toast.error("Erreur lors du chargement des stocks");
     } finally {
       setIsLoading(false);
@@ -497,6 +501,8 @@ const StockModal = ({ onClose }: StockModalProps) => {
             <div className="flex items-center justify-center h-full">
               <span className="text-gray-400 font-bold text-xl uppercase tracking-widest animate-pulse">Chargement des stocks...</span>
             </div>
+          ) : lectureRatee && items.length === 0 ? (
+            <LectureRatee onRetry={loadStock} />
           ) : filteredItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-center">
               <p className="text-gray-400 font-bold text-2xl uppercase tracking-widest">Aucun élément trouvé</p>

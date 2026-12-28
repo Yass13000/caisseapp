@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
 import { startSignals, onSignal } from '@/lib/signals';
-import { CARTE_A_RELIRE } from '@/lib/carteSecours';
+import { CARTE_A_RELIRE, carteEnPanne } from '@/lib/carteSecours';
 import { garderSession, sessionGardee } from '@/lib/ouvertureGardee';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { useStand, standPartnerIds } from '@/lib/stand';
@@ -1554,7 +1554,9 @@ const Caisse = () => {
     setIsRefreshing(true);
     try {
       await loadMenuData(activeRestoId);
-      customToast("Données actualisées", "success");
+      // La carte gardée sur l'appareil a servi : rien n'a été relu, on ne dit pas « actualisé »
+      if (carteEnPanne() || !navigator.onLine) customToast("Pas d'internet : carte gardée", "error");
+      else customToast("Données actualisées", "success");
     } catch (e) {
       customToast("Erreur d'actualisation", "error");
     } finally {

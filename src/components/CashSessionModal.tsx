@@ -11,6 +11,7 @@ import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { staffSessionFields, logAction } from '@/lib/staff';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { LectureRatee, lectureRateeMot } from '@/components/LectureRatee';
 import { StudioCard, StudioRow, StudioSectionTitle, StudioButton, StudioChip, StudioStatus, StudioNote } from '@/components/ui/studio';
 
 // Supabase rend 1000 lignes au plus par lecture : on lit page par page pour ne jamais tronquer un Z
@@ -85,7 +86,9 @@ const CashSessionModal = ({
         .single();
 
       if (sessionErr || !session) {
-        toast.error("Session de caisse introuvable");
+        // Lecture ratée (coupure) : ce n'est pas « introuvable », la fenêtre propose de réessayer
+        const absente = !sessionErr || (sessionErr as any).code === 'PGRST116';
+        toast.error(absente ? "Session de caisse introuvable" : lectureRateeMot());
         setIsLoading(false);
         return;
       }
@@ -703,6 +706,11 @@ const CashSessionModal = ({
                 </div>
               </div>
 
+            </div>
+          ) : currentSessionId ? (
+            /* La journée n'a pas pu être lue (coupure) : on le dit, la fenêtre ne reste pas vide */
+            <div className="h-64">
+              <LectureRatee sombre onRetry={() => fetchSessionReportData(currentSessionId)} />
             </div>
           ) : null}
 

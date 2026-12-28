@@ -9,6 +9,7 @@ import { getLoyaltyScope } from '@/lib/loyaltyPoints';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { NumPadInput } from '@/components/NumPadInput';
 import { chercherAdresses, distanceLivraisonKm, type Adresse } from '@/lib/rechercheAdresse';
+import { lectureRateeMot } from '@/components/LectureRatee';
 
 const CLIENT_PROFILE_COLUMNS = 'id, restaurant_id, customer_name, phone, email, address, address_complement, blocked, created_at';
 const CONFIG_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -152,6 +153,8 @@ export const DeliveryModalCaisse = ({
   // Clients Supabase
   const [clients, setClients] = useState<any[]>([]);
   const [isLoadingClients, setIsLoadingClients] = useState(true);
+  // La liste ou la recherche des clients a raté (coupure) : « aucun client » serait faux
+  const [clientsIllisibles, setClientsIllisibles] = useState(false);
 
   // Resto & Zones
   const [restoCoords, setRestoCoords] = useState<{lat: number, lng: number} | null>(null);
@@ -245,9 +248,10 @@ export const DeliveryModalCaisse = ({
 
       setIsLoadingClients(true);
       const { ids, account } = await groupRestoIds(activeRestoId);
-      const { data: profiles } = await supabase.from('profiles').select(CLIENT_PROFILE_COLUMNS).in('restaurant_id', ids)
+      const { data: profiles, error: profilesErr } = await supabase.from('profiles').select(CLIENT_PROFILE_COLUMNS).in('restaurant_id', ids)
         .order('created_at', { ascending: false }).limit(100);
       if (cancelled) return;
+      setClientsIllisibles(!!profilesErr);
       if (profiles) {
         const unique = dedupeClients(profiles, activeRestoId, account);
         deliveryClientsCache.set(activeRestoId, { at: Date.now(), clients: unique });
@@ -275,8 +279,10 @@ export const DeliveryModalCaisse = ({
         // Chiffres dans l'ordre, espaces ou points permis entre eux (« 06 12 34… » est retrouvé)
         ? query.ilike('phone', `%${term.replace(/\D/g, '').split('').join('%')}%`)
         : query.or(`customer_name.ilike.%${term}%,address.ilike.%${term}%,address_complement.ilike.%${term}%`);
-      const { data } = await query.order('created_at', { ascending: false }).limit(50);
-      if (cancelled || !data?.length) return;
+      const { data, error: searchErr } = await query.order('created_at', { ascending: false }).limit(50);
+      if (cancelled) return;
+      setClientsIllisibles(!!searchErr);
+      if (!data?.length) return;
       setClients(prev => {
         const known = new Set(prev.map(c => c.id));
         const extra = dedupeClients(data, activeRestoId, account).filter(c => !known.has(c.id));
@@ -925,7 +931,7 @@ export const DeliveryModalCaisse = ({
                     <div className="flex justify-center py-10 text-gray-400"><Loader2 className="h-6 w-6 animate-spin"/></div>
                   ) : filteredClients.length === 0 ? (
                     <div className="text-center py-10 space-y-3">
-                      <div className="text-gray-400 text-xs font-bold uppercase">Aucun client trouvé avec ce numéro</div>
+                      <div className={`text-xs font-bold uppercase ${clientsIllisibles ? 'text-red-500' : 'text-gray-400'}`}>{clientsIllisibles ? `${lectureRateeMot()} : recherche des clients impossible` : 'Aucun client trouvé avec ce numéro'}</div>
                       {dialPadValue.length >= 3 && (
                         <button
                           onClick={handleStartNewClient}

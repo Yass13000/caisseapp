@@ -33,7 +33,7 @@ export const findLoyaltyClient = async (query: string, restoId: string): Promise
   if (q.length === 6) req = req.eq('loyalty_code', q);
   else req = req.ilike('phone', `%${q.slice(-9)}`);
   const { data, error } = await req.limit(20);
-  if (error) return { error: 'Recherche impossible' };
+  if (error) return { error: typeof navigator !== 'undefined' && navigator.onLine === false ? "Pas d'internet" : 'Recherche impossible' };
   const rows = (data || []).filter((r: any) => r?.id);
   if (rows.length === 0) return { error: 'Client introuvable' };
   const ids2 = [...new Set(rows.map((r: any) => r.id))];

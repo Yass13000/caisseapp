@@ -39,6 +39,7 @@ import { ORDER_TYPE_ID } from '@/lib/orderTypes';
 import { requirePermission } from '@/components/PermissionGate';
 import { prepTimingPatch } from '@/lib/prepTiming';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { LectureRatee } from '@/components/LectureRatee';
 
 interface Order {
   id: string | number;
@@ -170,6 +171,7 @@ const COLS_MAX = 8;
 const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [lectureRatee, setLectureRatee] = useState(false);
   const [activeTab, setActiveTab] = useState<'en_cours' | 'livraisons' | 'fermees'>('en_cours');
   const [now, setNow] = useState(new Date());
   const [searchQuery, setSearchQuery] = useState('');
@@ -373,8 +375,10 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
 
       if (error) throw error;
       setOrders(data as Order[]);
+      setLectureRatee(false);
     } catch (error) {
       console.error("Erreur chargement des commandes:", error);
+      setLectureRatee(true);
     } finally {
       setIsLoading(false);
     }
@@ -1080,6 +1084,8 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
                   Chargement des commandes...
                 </span>
               </div>
+            ) : lectureRatee && orders.length === 0 ? (
+              <LectureRatee sombre onRetry={() => { setIsLoading(true); loadOrders(); }} />
             ) : displayedOrders.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-center py-20">
                 <Receipt className="w-16 h-16 text-slate-700 mb-3" />

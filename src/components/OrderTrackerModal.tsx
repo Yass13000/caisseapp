@@ -37,6 +37,7 @@ import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince, aRe
 import SumUpSoloPayment, { type SoloPaymentOutcome } from '@/components/SumUpSoloPayment';
 import { getSelectedReader, isSoloEnabled } from '@/services/sumupSolo';
 import { HelpButton } from '@/components/help/HelpCenter';
+import { LectureRatee } from '@/components/LectureRatee';
 
 interface OrderTrackerModalProps {
   onClose: () => void;
@@ -143,6 +144,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     if (counterOrders.length === 0 && deliveryOrders.length > 0) setView('livraisons');
   }, [orders, counterOrders.length, deliveryOrders.length]);
   const [isLoading, setIsLoading] = useState(true);
+  const [lectureRatee, setLectureRatee] = useState(false);
   const [expandedOrderId, setExpandedOrderId] = useState<string | number | null>(null);
   const [paymentOrder, setPaymentOrder] = useState<any | null>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -355,6 +357,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         .order('created_at', { ascending: sortOrderRef.current === 'asc' });
 
       if (error) throw error;
+      setLectureRatee(false);
       // Stand : commandes borne et appli non payées de l'autre restaurant (aucune requête en plus hors stand)
       const partners = standPartnerIds(activeRestoId);
       if (partners.length > 0) {
@@ -379,6 +382,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       }
       setOrders(data || []);
     } catch (e) {
+      setLectureRatee(true);
       if (!silent) toast.error("Erreur lors de la récupération des commandes");
     } finally {
       setIsLoading(false);
@@ -962,6 +966,8 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
               <div className="animate-spin rounded-full h-12 w-12 border-b-4 border-primary"></div>
               <p className="text-gray-400 font-bold text-base">Recherche des commandes...</p>
             </div>
+          ) : lectureRatee && orders.length === 0 ? (
+            <LectureRatee onRetry={() => fetchPendingOrders()} />
           ) : visibleOrders.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-gray-400">
               <Search size={60} className="mb-4 opacity-20" />
@@ -1140,13 +1146,13 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
             <div className="flex gap-16 items-center bg-gray-50 px-8 py-4 rounded-2xl border border-gray-200 shadow-inner">
                 <div className="flex flex-col items-center">
                     <span className="text-gray-400 font-bold uppercase text-[10px] tracking-widest mb-1">Commandes en attente</span>
-                    <span className="text-2xl font-black text-secondary">{orders.length}</span>
+                    <span className="text-2xl font-black text-secondary">{lectureRatee && orders.length === 0 ? '—' : orders.length}</span>
                 </div>
                 <div className="w-px h-10 bg-gray-300"></div>
                 <div className="flex flex-col items-center">
                     <span className="text-gray-400 font-bold uppercase text-[10px] tracking-widest mb-1">Total à encaisser</span>
                     <span className="text-3xl font-black text-orange-500">
-                        {orders.reduce((acc, curr) => acc + curr.total_price, 0).toFixed(2)} €
+                        {lectureRatee && orders.length === 0 ? '—' : `${orders.reduce((acc, curr) => acc + curr.total_price, 0).toFixed(2)} €`}
                     </span>
                 </div>
             </div>
