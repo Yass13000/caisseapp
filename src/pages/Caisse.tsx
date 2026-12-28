@@ -5,6 +5,8 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
 import { startSignals, onSignal } from '@/lib/signals';
+import { CARTE_A_RELIRE } from '@/lib/carteSecours';
+import { garderSession, sessionGardee } from '@/lib/ouvertureGardee';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { useStand, standPartnerIds } from '@/lib/stand';
 import { useCart } from '@/context/CartContext';
@@ -1179,7 +1181,10 @@ const Caisse = () => {
         if (resto) void loadMenuData(resto);
       }, wait);
     });
-    return () => { if (timer) clearTimeout(timer); stop(); };
+    // Retour d'internet après une coupure : la copie de la carte est remplacée par la vraie
+    const relire = () => { const resto = getActiveRestaurantId() || posRestoId; if (resto) void loadMenuData(resto); };
+    window.addEventListener(CARTE_A_RELIRE, relire);
+    return () => { if (timer) clearTimeout(timer); stop(); window.removeEventListener(CARTE_A_RELIRE, relire); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [posRestoId]);
 
@@ -1265,6 +1270,7 @@ const Caisse = () => {
         .limit(1)
         .maybeSingle();
       if (error) return undefined;
+      garderSession(restoId, data?.id ?? null);
       return data?.id ?? null;
     } catch {
       return undefined;
@@ -1482,7 +1488,13 @@ const Caisse = () => {
         // sinon la caisse propose d'en ouvrir une deuxième.
         const openId = await fetchOpenSessionId();
         if (cancelled) return;
-        if (openId === undefined) { retry = setTimeout(checkCashSession, 5000); return; }
+        if (openId === undefined) {
+          // Caisse rallumée pendant une coupure : dernière ouverture connue, vérifiée dès que la base répond
+          const connue = currentSessionId ? null : sessionGardee(posRestoId);
+          if (connue) { setCurrentSessionId(connue); return; }
+          retry = setTimeout(checkCashSession, 5000);
+          return;
+        }
         if (openId) setCurrentSessionId(openId);
         else setIsCashSessionModalOpen(true);
       };
@@ -3472,10 +3484,12 @@ const Caisse = () => {
           }} 
           currentSessionId={currentSessionId}
           onSessionOpened={(id: string) => {
+            garderSession(posRestoId, id);
             setCurrentSessionId(id);
             setIsCashSessionModalOpen(false);
           }}
           onSessionClosed={() => {
+            garderSession(posRestoId, null);
             setCurrentSessionId(null);
             setIsCashSessionModalOpen(false);
           }}
