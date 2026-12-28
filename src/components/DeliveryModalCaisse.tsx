@@ -140,6 +140,14 @@ export const DeliveryModalCaisse = ({
   // Seuls la dernière recherche et le dernier calcul comptent : une réponse en retard est ignorée
   const searchIdRef = useRef(0);
   const calcIdRef = useRef(0);
+  // Frais tapés à la main : le calcul ne les remplace plus (jusqu'au client suivant)
+  const feeManuelRef = useRef(false);
+  // Adresse pour laquelle le calcul a abouti (ou échoué) ; un autre texte n'a pas encore de frais
+  const verifieRef = useRef('');
+  const insisteRef = useRef('');
+  // Texte auquel répondent les propositions affichées
+  const pourRef = useRef('');
+  const poserFrais = (montant: number) => { if (!feeManuelRef.current) setFee(montant); };
 
   // Clients Supabase
   const [clients, setClients] = useState<any[]>([]);
@@ -164,6 +172,7 @@ export const DeliveryModalCaisse = ({
     setFee(initialData.fee || 0);
 
     if (initialData.address) {
+      verifieRef.current = String(initialData.address).trim();
       setAddress(initialData.address);
       setIsEligible(true);
     }
@@ -192,9 +201,9 @@ export const DeliveryModalCaisse = ({
         }
         setDeliveryZones(cachedCfg.zones);
       } else {
-        const [{ data: resto }, { data: zones }] = await Promise.all([
+        const [{ data: resto, error: erreurResto }, { data: zones, error: erreurZones }] = await Promise.all([
           supabase.from('restaurants').select('latitude, longitude, address').eq('id', activeRestoId).single(),
-          supabase.from('delivery_zones').select('id, max_distance_km, delivery_fee').eq('restaurant_id', activeRestoId),
+          supabase.from('delivery_zones').select('id, max_distance_km, delivery_fee, min_order').eq('restaurant_id', activeRestoId),
         ]);
         if (cancelled) return;
 
@@ -215,7 +224,7 @@ export const DeliveryModalCaisse = ({
 
         const coords = (rLat !== null && rLng !== null && !isNaN(rLat) && !isNaN(rLng)) ? { lat: rLat, lng: rLng } : null;
         const sortedZones = (zones || []).sort((a, b) => parseFloat(a.max_distance_km) - parseFloat(b.max_distance_km));
-        deliveryConfigCache.set(activeRestoId, { at: Date.now(), coords, zones: sortedZones });
+        if (!erreurResto && !erreurZones) deliveryConfigCache.set(activeRestoId, { at: Date.now(), coords, zones: sortedZones });
 
         if (cancelled) return;
         if (coords) {
@@ -316,6 +325,8 @@ export const DeliveryModalCaisse = ({
     // Nom déjà noté sur le ticket (sans fiche client) : gardé, pas besoin de le retaper
     setName(initialData?.name && !initialData?.client_id ? String(initialData.name) : '');
     stopAddressWork();
+    feeManuelRef.current = false;
+    insisteRef.current = '';
     setAddress('');
     setAdditionalInfo('');
     setFee(0);
@@ -337,7 +348,7 @@ export const DeliveryModalCaisse = ({
     const calcul = ++calcIdRef.current;
     if (!restoCoords) {
       setIsEligible(true);
-      setFee(0);
+      poserFrais(0);
       setCalcStatus({ msg: "GPS restaurant absent. Définissez les frais manuellement.", isError: true });
       setIsCheckingDistance(false);
       return;
@@ -351,7 +362,7 @@ export const DeliveryModalCaisse = ({
 
     if (deliveryZones.length === 0) {
       setIsEligible(true);
-      setFee(0);
+      poserFrais(0);
       setCalcStatus({ msg: `Aucune zone configurée · ${detail}`, isError: true });
       return;
     }
@@ -359,12 +370,13 @@ export const DeliveryModalCaisse = ({
     const zone = deliveryZones.find(z => distance <= parseFloat(z.max_distance_km));
     
     if (zone) {
-      setFee(parseFloat(zone.delivery_fee) || 0);
+      poserFrais(parseFloat(zone.delivery_fee) || 0);
       setIsEligible(true);
-      setCalcStatus({ msg: detail, isError: false, isWarning: !!note || !parRoute });
+      const minimum = parseFloat(zone.min_order) || 0;
+      setCalcStatus({ msg: minimum > 0 ? `${detail} · min. ${minimum} €` : detail, isError: false, isWarning: !!note || !parRoute });
     } else {
       setIsEligible(false);
-      setFee(0);
+      poserFrais(0);
       setCalcStatus({ msg: `Hors zone de livraison · ${detail}`, isError: true });
       toast.error("Hors zone de livraison", { duration: 800 });
     }
@@ -373,6 +385,7 @@ export const DeliveryModalCaisse = ({
   // Adresse écrite (fiche client, bouton de recalcul) : on la localise puis on calcule
   const locateAddress = async (text: string) => {
     stopAddressWork();
+    verifieRef.current = text;
     const calcul = calcIdRef.current;
     setIsCheckingDistance(true);
     setCalcStatus({ msg: "Vérification adresse...", isError: false });
@@ -397,18 +410,24 @@ export const DeliveryModalCaisse = ({
   const handleSelectExistingClient = (client: any) => {
     setMissing({});
     setIsCreatingNew(false);
+    // Le client déjà sur la commande, rouverte : son adresse et ses frais de commande sont gardés
+    const surLaCommande = !!initialData?.client_id && client.id === initialData.client_id;
+    const adresse: string = (surLaCommande && initialData.address) || client.address || '';
+    if (client.id !== selectedClientId) feeManuelRef.current = surLaCommande;
+    insisteRef.current = '';
     setSelectedClientId(client.id);
     const fullName = (client.customer_name || `${client.first_name || ''} ${client.last_name || ''}`).trim();
     setName(fullName);
     setPhone(client.phone || '');
     setDialPadValue(client.phone || '');
-    setAdditionalInfo(client.address_complement || '');
+    setAdditionalInfo((surLaCommande && (initialData.additionalInfo || initialData.address_complement)) || client.address_complement || '');
     setIsEligible(false);
-    setFee(0);
+    if (surLaCommande) setFee(initialData.fee || 0);
+    else poserFrais(0);
 
-    if (client.address) {
-      setAddress(client.address);
-      void locateAddress(client.address.trim());
+    if (adresse) {
+      setAddress(adresse);
+      void locateAddress(adresse.trim());
     } else {
       stopAddressWork();
       setAddress('');
@@ -421,6 +440,7 @@ export const DeliveryModalCaisse = ({
     setAddress(text);
     setIsEligible(false);
     setCalcStatus(null);
+    poserFrais(0);
     if (text.trim().length < 3) return;
 
     const recherche = searchIdRef.current;
@@ -428,6 +448,7 @@ export const DeliveryModalCaisse = ({
       try {
         const found = await chercherAdresses(text, { centre: restoCoords, rayonKm: searchRadiusKm, limite: 5 });
         if (recherche !== searchIdRef.current) return;
+        pourRef.current = text;
         setSuggestions(found);
         setShowSuggestions(true);
       } catch (err) {
@@ -445,16 +466,20 @@ export const DeliveryModalCaisse = ({
   const handleSelectAddress = (choix: Adresse) => {
     setMissing(m => ({ ...m, address: false }));
     stopAddressWork();
+    if (choix.complement && !additionalInfo.trim()) setAdditionalInfo(choix.complement);
     // Rue choisie sans numéro : le curseur se place devant pour l'ajouter
     if (!choix.lieu && !choix.numero) {
-      setAddress(` ${choix.nom} ${choix.detail.replace(/^\d{5}\s*/, '')}`);
-      setIsEligible(false);
-      setCalcStatus({ msg: "Ajoutez le numéro", isError: false, isWarning: true });
+      const rue = ` ${choix.nom} ${choix.detail.replace(/^\d{5}\s*/, '')}`;
+      setAddress(rue);
+      // Frais provisoires, pour les voies sans numéro
+      verifieRef.current = rue.trim();
+      void processCalculations(choix, 'ajoutez le numéro');
       addressInputRef.current?.focus();
       requestAnimationFrame(() => addressInputRef.current?.setSelectionRange(0, 0));
       return;
     }
     setAddress(choix.adresse);
+    verifieRef.current = choix.adresse.trim();
     void processCalculations(choix, noteDe(choix));
   };
 
@@ -527,8 +552,6 @@ export const DeliveryModalCaisse = ({
 
   const handleFinalize = async () => {
     if (isFinalizingRef.current) return;
-    // Frais pas encore calculés : on ne valide pas avec l'ancien montant
-    if (isCheckingDistance) return toast.info("Calcul des frais en cours", { duration: 1000 });
     const fullAddress = address.trim();
     const nowMissing = {
       name: !name.trim(),
@@ -543,6 +566,14 @@ export const DeliveryModalCaisse = ({
       return;
     }
     setMissing({});
+    // Frais pas à jour : un premier appui les calcule, un second valide tel quel (réseau coupé, adresse inconnue)
+    if (!feeManuelRef.current && (isCheckingDistance || verifieRef.current !== fullAddress) && insisteRef.current !== fullAddress) {
+      insisteRef.current = fullAddress;
+      if (!isCheckingDistance) void locateAddress(fullAddress);
+      toast.info("Vérifiez les frais, puis validez", { duration: 1500 });
+      return;
+    }
+    stopAddressWork();
     isFinalizingRef.current = true;
     try {
 
@@ -799,7 +830,9 @@ export const DeliveryModalCaisse = ({
                           value={address}
                           autoComplete="off"
                           onChange={e => { handleSearchAPI(e.target.value); if (missing.address) setMissing(m => ({ ...m, address: false })); }}
-                          onKeyDown={e => { if (e.key === 'Enter' && showSuggestions && suggestions[0]) handleSelectAddress(suggestions[0]); }}
+                          onKeyDown={e => { if (e.key === 'Enter' && showSuggestions && suggestions[0] && pourRef.current === address) handleSelectAddress(suggestions[0]); }}
+                          onBlur={() => setShowSuggestions(false)}
+                          onFocus={() => { if (suggestions.length) setShowSuggestions(true); }}
                           className={`${missing.address ? 'livraison-missing ' : ''}w-full bg-gray-50 border h-10 rounded-lg px-3 pr-9 font-bold text-sm focus:bg-white outline-none ${isEligible ? 'border-green-500 bg-green-50 text-green-800' : isAddressError ? 'border-red-500 bg-red-50 text-red-800' : 'border-gray-200'}`}
                         />
                         {isCheckingDistance && <Loader2 className="absolute right-3 top-3 w-4 h-4 animate-spin text-gray-400"/>}
@@ -810,7 +843,7 @@ export const DeliveryModalCaisse = ({
                           </div>
                         )}
                         {showSuggestions && suggestions.length > 0 && (
-                          <ul className="absolute top-[42px] left-0 w-full max-h-64 bg-white border border-gray-200 rounded-lg shadow-xl z-50 overflow-y-auto">
+                          <ul onMouseDown={e => e.preventDefault()} className="absolute top-[42px] left-0 w-full max-h-64 bg-white border border-gray-200 rounded-lg shadow-xl z-50 overflow-y-auto">
                             {suggestions.map((a) => (
                               <li key={a.id} onClick={() => handleSelectAddress(a)} className="px-3 py-2 hover:bg-gray-50 cursor-pointer border-b border-gray-50">
                                 <div className="font-bold text-xs text-secondary">{a.nom}</div>
@@ -865,7 +898,7 @@ export const DeliveryModalCaisse = ({
                           label="Frais de livraison"
                           placeholder="0"
                           value={fee} 
-                          onChange={v => setFee(parseFloat(v) || 0)} 
+                          onChange={v => { feeManuelRef.current = true; setFee(parseFloat(v) || 0); }} 
                           className="w-12 py-1 font-black text-sm text-primary text-right outline-none"
                         />
                         <span className="font-black text-primary text-sm ml-0.5">€</span>
