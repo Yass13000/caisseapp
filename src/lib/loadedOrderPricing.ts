@@ -224,7 +224,7 @@ export type ReductionTicket = { cents: number; label: string };
 
 /**
  * Réduction à reporter sur le ticket. `null` : aucune ; `false` : le total ne se retrouve pas depuis les
- * lignes, la commande s'encaisse à son montant sans être rouverte.
+ * lignes ; le ticket est alors recalculé et la caisse prévenue.
  */
 export const reductionDeLaCommande = (order: any, items: any[], groupMapping: Record<string, string>, livraison: boolean): ReductionTicket | null | false => {
   const lignes = somme(items.map((item, i) => tillLineTotal(buildLoadedCartItem(item, i, order.id, []), groupMapping)));

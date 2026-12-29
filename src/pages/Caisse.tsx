@@ -54,7 +54,7 @@ import NewtonsCradleLoader from '@/components/NewtonsCradleLoader';
 import { CART_KEY, chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
 import { imprimerTicket } from '@/lib/ticketsRates';
 import { DELAI_ENREGISTREMENT_MS, avecDelai, estRefusDefinitif } from '@/lib/erreursBase';
-import { ORDER_STATE_COLUMNS, decideOfflineUpdate, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
+import { ORDER_STATE_COLUMNS, alertePointsNonDebites, decideOfflineUpdate, dejaEnregistree, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
 import { heureVenteHorsLigne } from '@/lib/ventesHorsCaisse';
 import PaiementTerminal, { type PaiementTermine } from '@/components/PaiementTerminal';
 import { terminalActif, type Connecteur } from '@/lib/terminal';
@@ -967,7 +967,7 @@ const Caisse = () => {
   const [optionGroupMapping, setOptionGroupMapping] = useState<Record<string, string>>({});
 
   const customToast = (msg: string, type: 'success' | 'error' = 'success', options = {}) => 
-    toast[type](msg, { duration: type === 'error' ? 5000 : 800, ...options });
+    toast[type](msg, { duration: type === 'error' ? 3000 : 800, ...options });
 
   useEffect(() => {
     const handleRestoChanged = (e?: any) => {
@@ -1363,10 +1363,12 @@ const Caisse = () => {
           });
           // Payée ou annulée ailleurs pendant la coupure : surtout ne rien écraser
           const { data: current, error: readErr } = await supabase
-            .from('orders').select(ORDER_STATE_COLUMNS)
+            .from('orders').select('*')
             .eq('id', target_id).eq('restaurant_id', supabasePayload.restaurant_id).maybeSingle();
           if (readErr) {
             error = readErr;
+          } else if (!supabasePayload.is_paid && dejaEnregistree(current, updatePayload)) {
+            error = null; // enregistrée avant que la réponse se perde : ne pas la renvoyer en cuisine
           } else {
             // Session réellement écrite (rattachée si celle d'origine était clôturée) : sinon faux « déjà encaissée »
             const decision = decideOfflineUpdate(current as any, { ...supabasePayload, session_id: supabasePayload.session_id || order.session_id });
@@ -1395,12 +1397,19 @@ const Caisse = () => {
           // Déjà arrivée en base (réponse perdue avant la coupure) : ne pas la créer une 2e fois
           const ref = supabasePayload.checkout_reference;
           const { data: existing, error: lookupErr } = ref
-            ? await supabase.from('orders').select('id').eq('checkout_reference', ref).limit(1)
+            ? await supabase.from('orders').select('id, comment').eq('checkout_reference', ref).limit(1)
             : { data: [], error: null } as any;
           if (lookupErr) {
             error = lookupErr;
           } else if (existing && existing.length > 0) {
-            error = null;
+            // Points de fidélité jamais retirés : l'alerte n'était que dans la copie locale
+            const alerte = alertePointsNonDebites(supabasePayload.comment);
+            const enBase = String(existing[0].comment || '');
+            if (alerte && !enBase.includes(alerte)) {
+              const { error: err } = await supabase.from('orders')
+                .update({ comment: [alerte, enBase].filter(Boolean).join(' ') }).eq('id', existing[0].id);
+              error = err;
+            }
           } else {
             // Heure de la vente, pas celle du retour d'internet
             const vendueA = (supabasePayload as any).created_at || heureVenteHorsLigne(offline_id);
@@ -1841,6 +1850,8 @@ const Caisse = () => {
       });
     }
     lastDeliveryFeeRef.current = null;
+    // Changement de commande, pas une fin de vente : le commentaire de la commande ouverte ne doit pas être effacé
+    prevCartCountRef.current = 0;
     clearCart();
     setDeliveryFee(0);
     setClientInfo(null);
@@ -2948,7 +2959,7 @@ const Caisse = () => {
             .eq('id', loadedOrderId)
             .not('is_paid', 'is', true)
             .or('status.is.null,status.neq.Annulée')
-            .select('id'), delaiVente());
+            .select('id, status'), delaiVente());
           if (error) throw error;
           if (!done?.length) {
             // Encaissée ou annulée sur un autre poste à l'instant : surtout pas repassée « non payée »

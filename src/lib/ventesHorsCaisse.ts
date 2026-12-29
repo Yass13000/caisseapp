@@ -43,7 +43,7 @@ export async function rattacherVentesCaisseFermee(restaurantId: string, sessionI
       .eq('is_paid', true)
       .neq('status', 'Annulée')
       .or(`created_at.gte.${depuis},settled_at.gte.${depuis}`)
-      .select('id');
+      .select('id, created_at, settled_at');
     return error ? null : (data?.length ?? 0);
   } catch {
     return null;

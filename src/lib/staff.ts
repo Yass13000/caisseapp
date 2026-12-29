@@ -235,14 +235,16 @@ const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== 
 
 // ── Limite d'essais douce (sur cet appareil) ─────────────────────────────────
 // 5 codes faux de suite : 30 s d'attente, puis 30 s après chaque nouveau code faux.
-// Un code juste remet tout à zéro. Jamais de blocage définitif : l'attente ne dépasse jamais 30 s.
+// Un code juste ou 5 minutes sans erreur remettent tout à zéro. L'attente ne dépasse jamais 30 s,
+// et le code d'accès de la caisse ouvre toujours : le gérant n'est jamais bloqué par les erreurs des autres.
 const TRIES_KEY = 'pos_pin_tries';
 const TRIES_FREE = 5;
 const TRIES_WAIT_MS = 30000;
-let pinTries: { n: number; until: number } = (() => {
+const TRIES_FORGET_MS = 5 * 60000;
+let pinTries: { n: number; until: number; at?: number } = (() => {
   try {
     const v = JSON.parse(localStorage.getItem(TRIES_KEY) || 'null');
-    return { n: Number(v?.n) || 0, until: Number(v?.until) || 0 };
+    return { n: Number(v?.n) || 0, until: Number(v?.until) || 0, at: Number(v?.at) || 0 };
   } catch {
     return { n: 0, until: 0 };
   }
@@ -266,8 +268,9 @@ export const notePinResult = (ok: boolean) => {
     if (pinTries.n || pinTries.until) { pinTries = { n: 0, until: 0 }; savePinTries(); }
     return;
   }
-  const n = pinTries.n + 1;
-  pinTries = { n, until: n >= TRIES_FREE ? Date.now() + TRIES_WAIT_MS : 0 };
+  const recent = Math.abs(Date.now() - (pinTries.at || 0)) < TRIES_FORGET_MS;
+  const n = (recent ? pinTries.n : 0) + 1;
+  pinTries = { n, at: Date.now(), until: n >= TRIES_FREE ? Date.now() + TRIES_WAIT_MS : 0 };
   savePinTries();
 };
 
@@ -280,10 +283,6 @@ export const notePinResult = (ok: boolean) => {
 export const resolvePin = (pin: string, masterPin: string, restaurantId: string | null | undefined, selfCount = false): CurrentUser | null => {
   // L'appelant passe ensuite par loginStaffOnline (même test que dans Caisse.tsx et PermissionGate)
   const serverNext = !!restaurantId && isOnline();
-  if (pinWaitSeconds() > 0) {
-    if (!selfCount && !serverNext) toast.error(pinWaitMessage(), { id: 'pos-pin-wait' });
-    return null;
-  }
   const cache = readStaffCache(restaurantId);
   if (!cache?.masterCodeDisabled && pin === String(masterPin)) {
     // Sans copie locale de la liste, on ne sait pas si le profil Standard a été supprimé :
@@ -292,6 +291,10 @@ export const resolvePin = (pin: string, masterPin: string, restaurantId: string 
       if (!selfCount) notePinResult(true);
       return STANDARD_USER;
     }
+    return null;
+  }
+  if (pinWaitSeconds() > 0) {
+    if (!selfCount && !serverNext) toast.error(pinWaitMessage(), { id: 'pos-pin-wait' });
     return null;
   }
   if (serverNext) return null;
@@ -325,7 +328,9 @@ export const loginStaffOnline = async (
   pin: string, restaurantId: string | null | undefined, selfCount = false
 ): Promise<{ user: CurrentUser | null; error?: string; /** code inconnu ici, non vérifié par le serveur */ unchecked?: boolean }> => {
   if (!restaurantId) return { user: null };
-  if (pinWaitSeconds() > 0) return { user: null, error: pinWaitMessage() };
+  // Code d'accès sans copie locale de la liste : vérifié plus bas, sans attente
+  const codeAcces = pin === getMasterPin() && !readStaffCache(restaurantId);
+  if (!codeAcces && pinWaitSeconds() > 0) return { user: null, error: pinWaitMessage() };
   const done = (user: CurrentUser | null, error?: string, count = true) => {
     if (!selfCount && (user || count)) notePinResult(!!user);
     return { user, error: user ? undefined : error, unchecked: !user && !count };
@@ -338,7 +343,7 @@ export const loginStaffOnline = async (
   const deadline = Date.now() + SERVER_WAIT_MS;
   try {
     // Code d'accès sans copie locale de la liste : le serveur dit si le profil Standard existe encore
-    if (pin === getMasterPin() && !readStaffCache(restaurantId)) {
+    if (codeAcces) {
       const state = await withinMs(refreshStaff(restaurantId), SERVER_WAIT_MS);
       const disabled = state && !('silent' in state) && state.masterCodeDisabled === true;
       if (!disabled) return done(STANDARD_USER);

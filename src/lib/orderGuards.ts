@@ -46,6 +46,21 @@ export const decideOfflineUpdate = (current: OrderState | null, ticket: OrderSta
   return { action: 'update' };
 };
 
+// Même contenu quel que soit l'ordre des clés (la base les range à sa façon)
+const contenu = (v: any): string => {
+  if (Array.isArray(v)) return `[${v.map(contenu).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => `${k}:${contenu(v[k])}`).join(',')}}`;
+  return JSON.stringify(v ?? null);
+};
+/** Ticket en attente dont la réponse s'est perdue : la base a-t-elle déjà tout ? (l'état et la session vivent leur vie) */
+export const dejaEnregistree = (current: any, ticket: any): boolean =>
+  !!current && !isPaidState(current) && !isCancelledState(current)
+  && Object.keys(ticket).every(k => ['status', 'session_id'].includes(k) || ticket[k] === undefined || contenu(current[k]) === contenu(ticket[k]));
+
+/** Alerte « points non débités » écrite dans le commentaire d'une vente gardée en local */
+export const alertePointsNonDebites = (comment: unknown): string | null =>
+  /\[⚠️ POINTS FIDÉLITÉ NON DÉBITÉS[^\]]*\]/.exec(String(comment || ''))?.[0] ?? null;
+
 // ── Tickets écartés par la synchro : gardés sur la caisse, jamais perdus ──
 const CONFLICTS = 'pos_sync_conflicts';
 export const keepSyncConflict = (ticket: any, reason: string): boolean => {

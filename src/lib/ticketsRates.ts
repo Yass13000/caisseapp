@@ -11,10 +11,10 @@ let ouvert = false; // message à l'écran : complété sur place. Une fois touc
 const cleServie = (genre: Genre) => `ticket_${genre}_deja_sorti`;
 
 // Poste sans imprimante (aucun ticket n'y est jamais sorti) : message court, comme avant, pas de rappel à chaque vente
-const dejaServie = (genre: Genre): boolean => {
+export const dejaServie = (genre: Genre): boolean => {
   try { return localStorage.getItem(cleServie(genre)) === '1'; } catch { return true; }
 };
-const noterServie = (genre: Genre) => {
+export const noterServie = (genre: Genre) => {
   try { if (!dejaServie(genre)) localStorage.setItem(cleServie(genre), '1'); } catch { /* rappel seulement */ }
 };
 

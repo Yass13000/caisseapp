@@ -64,8 +64,6 @@ const PermissionGate: React.FC = () => {
         setError(true);
         resetTimer = setTimeout(() => { setPin(''); setError(false); }, 500);
       };
-      // Trop de codes faux : courte attente (jamais définitive)
-      if (pinWaitSeconds() > 0) { refuse(pinWaitMessage()); return; }
       // Code d'accès, ou hors ligne profil déjà connecté ici ; avec internet, le serveur vérifie les codes personnels
       let user = resolvePin(pin, getMasterPin(), restaurantId, true);
       let why = '';
@@ -86,9 +84,9 @@ const PermissionGate: React.FC = () => {
         logAction('autorisation', { details: { droit: permissionLabel(req.perm) }, approvedBy: user });
         finish(true);
       } else {
-        // Code faux, ou code juste sans ce droit : compté. Serveur muet : pas compté.
-        if (!unchecked) notePinResult(false);
-        refuse(pinWaitSeconds() > 0 ? pinWaitMessage() : (!user && why) || 'Code refusé');
+        // Code faux : compté. Code juste sans ce droit, attente en cours ou serveur muet : pas compté.
+        if (!user && !unchecked && pinWaitSeconds() === 0) notePinResult(false);
+        refuse(!user && pinWaitSeconds() > 0 ? pinWaitMessage() : (!user && why) || 'Code refusé');
       }
     })();
     return () => { cancelled = true; if (resetTimer) clearTimeout(resetTimer); };

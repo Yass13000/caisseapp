@@ -542,7 +542,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
       setUnpaidCloseArmedId(null);
       const patch = { status: newStatus, ...prepTimingPatch(newStatus, current) };
       const { data: done, error } = await supabase.from('orders').update(patch).eq('id', orderId)
-        .or('status.is.null,status.neq.Annulée').select('id');
+        .or('status.is.null,status.neq.Annulée').select('id, status');
       if (error) throw error;
       if (!done?.length) { toast.error('Commande annulée ou introuvable'); setActiveMenuOrderId(null); return; }
       toast.success(`Statut : ${newStatus}`);

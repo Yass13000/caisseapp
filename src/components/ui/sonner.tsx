@@ -3,7 +3,7 @@ import { useTheme } from "next-themes"
 import { Toaster as Sonner, toast } from "sonner"
 
 // Une erreur doit pouvoir être lue : 0,8 s suffit pour une confirmation, pas pour « Commande déjà encaissée »
-const DUREE_ERREUR = 5000
+const DUREE_ERREUR = 3000
 // Au-dessus de toutes les fenêtres : celle du paiement (z 9999999) cachait les erreurs d'encaissement
 const AU_DESSUS = 2147483000
 const afficherErreur = toast.error

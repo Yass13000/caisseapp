@@ -34,6 +34,7 @@ import { requirePermission } from '@/components/PermissionGate';
 import { staffOrderFields, logAction } from '@/lib/staff';
 import { chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
 import { ORDER_STATE_COLUMNS, isCancelledState, isSamePayment, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
+import { dejaServie, noterServie } from '@/lib/ticketsRates';
 import PaiementTerminal, { type PaiementTermine } from '@/components/PaiementTerminal';
 import { terminalActif, type Connecteur } from '@/lib/terminal';
 import { alerteCarte } from '@/lib/alerteCarte';
@@ -125,6 +126,10 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
   const [reprinting, setReprinting] = useState(false);
   const notePrint = (kind: 'client' | 'cuisine', order: any, ok: boolean, reason: string = '') => {
     const key = `${kind}:${order?.id}`;
+    const genre = kind === 'cuisine' ? 'cuisine' : 'caisse';
+    if (ok) noterServie(genre);
+    // Poste sans imprimante : court message, pas une fenêtre à fermer après chaque encaissement
+    else if (!dejaServie(genre)) { toast.error(`Erreur avec l'imprimante ${genre}`, { duration: 1500 }); return; }
     setPrintFails(prev => {
       const rest = prev.filter(f => f.key !== key);
       if (ok) return rest;
@@ -489,12 +494,10 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
 
     // Réduction (code promo de l'appli, borne) : elle suit la commande dans le ticket
     const reduction = reductionDeLaCommande(order, items, optionGroupMapping, resolvedOrderType === 'LIVRAISON');
-    if (reduction === false) {
-      toast.error("Total différent des articles : encaissez-la ici");
-      return;
-    }
+    // Total impossible à retrouver depuis les lignes : jamais bloquée, le ticket recalcule et la caisse est prévenue
+    if (reduction === false) toast.error(`Total recalculé : vérifiez (${Number(order.total_price || 0).toFixed(2)} € avant)`, { duration: 6000 });
 
-    onLoadOrder(items, order.id, resolvedOrderType, clientInfo, isCaisseOrder(order), reduction, order.payment_method === 'en attente');
+    onLoadOrder(items, order.id, resolvedOrderType, clientInfo, isCaisseOrder(order), reduction || null, order.payment_method === 'en attente');
     onClose();
   };
 
