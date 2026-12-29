@@ -8,6 +8,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Obtenir la liste des imprimantes Windows
   getPrinters: () => ipcRenderer.invoke('get-printers'),
 
+  // Imprimantes jointes directement par le réseau
+  chercherImprimantes: () => ipcRenderer.invoke('imprimantes:chercher'),
+  etatsImprimantes: () => ipcRenderer.invoke('imprimantes:etats'),
+  surAvisImprimante: (callback) => {
+    const listener = (_event, texte) => callback(texte);
+    ipcRenderer.on('imprimantes:avis', listener);
+    return () => ipcRenderer.removeListener('imprimantes:avis', listener);
+  },
+
   // Fonction pour ouvrir le tiroir-caisse (via l'imprimante caisse)
   openDrawer: (printerName) => ipcRenderer.invoke('open-drawer', printerName),
 

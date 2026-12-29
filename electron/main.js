@@ -10,6 +10,7 @@ import crypto from 'crypto';
 import { Readable } from 'stream';
 
 import PrinterManager from './printing/PrinterManager.js';
+import { prechauffer } from './printing/imprimantesReseau.js';
 import { setupAutoUpdate } from './updater.js';
 import tuyau from './tuyau.cjs';
 
@@ -151,6 +152,7 @@ app.whenReady().then(() => {
   if (!isOnlyInstance) return;
   registerCustomerMediaProtocol();
   createWindow();
+  prechauffer();
   // Mise à jour automatique (jamais pendant le service, voir updater.js)
   setupAutoUpdate();
   // La caisse se lance avec Windows (installée seulement, pas en développement)
@@ -385,8 +387,13 @@ ipcMain.handle('get-printers', async () => {
 
 ipcMain.handle('print-receipt', async (event, data, printerName) => {
   const win = mainWindow || BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
-  return await PrinterManager.printReceipt(data, printerName, win);
+  const res = await PrinterManager.printReceipt(data, printerName, win);
+  if (res?.warning && !event.sender.isDestroyed()) event.sender.send('imprimantes:avis', res.warning);
+  return res;
 });
+
+ipcMain.handle('imprimantes:chercher', () => PrinterManager.chercherReseau());
+ipcMain.handle('imprimantes:etats', () => PrinterManager.etats(mainWindow));
 
 ipcMain.handle('open-drawer', async (event, printerName) => {
   const win = mainWindow || BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();

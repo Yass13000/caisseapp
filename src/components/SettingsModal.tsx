@@ -14,6 +14,7 @@ import OrderArrivalSettings from '@/components/OrderArrivalSettings';
 import KioskManager from '@/components/KioskManager';
 import ApkUpdateRow from '@/components/ApkUpdateRow';
 import { pairedKiosks } from '@/lib/kioskRemote';
+import { lireEtatsImprimantes, type EtatImprimante } from '@/lib/etatImprimantes';
 import { can, isPinKnownLocally, loginStaffOnline, readStaffCache } from '@/lib/staff';
 import { getActiveRestaurantId } from '@/lib/supabaseClient';
 import { isBorneKitchenPrintEnabled, setBorneKitchenPrintEnabled } from '@/lib/borneKitchenPrint';
@@ -161,6 +162,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
   const [printBorneKitchen, setPrintBorneKitchen] = useState(() => isBorneKitchenPrintEnabled());
 
   const [availablePrinters, setAvailablePrinters] = useState<any[]>([]);
+  const [etats, setEtats] = useState<EtatImprimante[]>([]);
   const [caissePrinter, setCaissePrinter] = useState(getSecureSetting('imprimante_caisse', ''));
   const [kitchenPrinter, setKitchenPrinter] = useState(getSecureSetting('imprimante_cuisine', ''));
   const [reportsPrinter, setReportsPrinter] = useState(getSecureSetting('imprimante_rapports', ''));
@@ -196,6 +198,9 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
       try {
         const printers = await (window as any).electronAPI.getPrinters();
         setAvailablePrinters(printers || []);
+        const reseau = await (window as any).electronAPI.chercherImprimantes?.().catch(() => []);
+        if (reseau?.length) setAvailablePrinters([...(printers || []), ...reseau]);
+        setEtats(await lireEtatsImprimantes());
         if (notify) toast.success('Liste actualisée');
       } catch (e) {
         console.error("Erreur lors du chargement des imprimantes :", e);
@@ -383,6 +388,8 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
     return p ? `${resolvePaperWidthMm(windowsPrinterTexts(p), getSecureSetting('receipt_width', undefined))} mm` : '';
   };
   const printerValue = (name: string, empty: string) => [name || empty, paperOf(name)].filter(Boolean).join(' · ');
+  // Imprimante jointe directement : son état est vrai, on le montre à côté de son nom
+  const directes = etats.filter((e, i) => e.direct && etats.findIndex(x => x.nom === e.nom) === i);
 
   // --- États affichés sur l'accueil ---
   const masterVisible = readStaffCache(getActiveRestaurantId())?.masterCodeDisabled !== true;
@@ -526,6 +533,15 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
                     <StudioRow label="Bon cuisine automatique" toggle={{ checked: printKitchenTicket, onChange: toggle('print_kitchen_ticket', printKitchenTicket, setPrintKitchenTicket) }} />
                     <StudioRow label="Bon cuisine des commandes borne" toggle={{ checked: printBorneKitchen, onChange: () => { const v = !printBorneKitchen; setPrintBorneKitchen(v); setBorneKitchenPrintEnabled(v); } }} />
                   </StudioCard>
+
+                  {!showCards && directes.length > 0 && (
+                    <StudioCard>
+                      {directes.map(e => (
+                        <StudioRow key={e.nom} label={e.nom} tone={e.code ? 'danger' : e.bientotFini ? 'warn' : 'ok'}
+                          value={e.message || (e.bientotFini ? 'Papier bientôt fini' : 'Prête')} />
+                      ))}
+                    </StudioCard>
+                  )}
 
                   {!showCards && (
                     <StudioCard>

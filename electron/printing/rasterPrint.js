@@ -11,6 +11,8 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { execFile } from 'child_process';
+import { MESSAGES, imprimerDirect } from './liaisonDirecte.js';
+import { relireAdresse } from './imprimantesReseau.js';
 
 const { BrowserWindow, app } = electron;
 
@@ -130,6 +132,17 @@ export async function renderTicketRows(html, paperWidthMm = '72') {
   return { ...res, dots };
 }
 
+/**
+ * Un dessin peut contenir par hasard les octets d'un ordre immédiat (état, tiroir) : l'imprimante l'exécuterait
+ * en plein ticket. Un seul point est changé, invisible à l'œil.
+ */
+export function neutraliserOrdres(image) {
+  for (let i = 0; i + 1 < image.length; i++) {
+    if (image[i] === 0x10 && (image[i + 1] === 0x04 || image[i + 1] === 0x05 || image[i + 1] === 0x14)) image[i] = 0x18;
+  }
+  return image;
+}
+
 /** Lignes noir et blanc -> commandes ESC/POS (image par bandes, avance, coupe). */
 export function escPosImage(rows, dots, { cut = true } = {}) {
   const bytesPerRow = dots / 8;
@@ -137,7 +150,7 @@ export function escPosImage(rows, dots, { cut = true } = {}) {
   for (let start = 0; start < rows.length; start += 256) {
     const band = rows.slice(start, start + 256);
     parts.push(Buffer.from([0x1d, 0x76, 0x30, 0x00, bytesPerRow & 0xff, bytesPerRow >> 8, band.length & 0xff, band.length >> 8]));
-    parts.push(...band);
+    parts.push(neutraliserOrdres(Buffer.concat(band)));
   }
   parts.push(Buffer.from([0x1b, 0x64, 0x04]));
   if (cut) parts.push(Buffer.from([0x1d, 0x56, 0x42, 0x00]));
@@ -166,12 +179,36 @@ public class CaisseRawPrn {
   [DllImport("winspool.drv", SetLastError=true)] public static extern bool StartPagePrinter(IntPtr h);
   [DllImport("winspool.drv", SetLastError=true)] public static extern bool EndPagePrinter(IntPtr h);
   [DllImport("winspool.drv", SetLastError=true)] public static extern bool WritePrinter(IntPtr h, byte[] buf, int count, out int written);
+  [DllImport("winspool.drv", EntryPoint="GetJobW", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool GetJob(IntPtr h, int id, int level, IntPtr buf, int size, out int needed);
+  [DllImport("winspool.drv", EntryPoint="SetJobW", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool SetJob(IntPtr h, int id, int level, IntPtr buf, int command);
+  // Suit le ticket dans la file de Windows. Coincé : retiré (sinon il sortirait en double plus tard) et signalé.
+  static string Follow(IntPtr h, int id) {
+    IntPtr buf = Marshal.AllocHGlobal(65536);
+    try {
+      int bad = 0; string why = "bloque";
+      for (int i = 0; i < 80; i++) {
+        int need;
+        if (!GetJob(h, id, 1, buf, 65536, out need)) return "OK";
+        int st = Marshal.ReadInt32(buf, IntPtr.Size * 7);
+        if ((st & 0x1080) != 0) return "OK";
+        if ((st & 0x40) != 0) why = "papier"; else if ((st & 0x20) != 0) why = "injoignable"; else if ((st & 0x602) != 0) why = "erreur";
+        bad = (st & 0x662) != 0 ? bad + 1 : 0;
+        if (bad >= 16) break;
+        System.Threading.Thread.Sleep(250);
+      }
+      SetJob(h, id, 0, IntPtr.Zero, 5);
+      return "PANNE " + why;
+    } finally { Marshal.FreeHGlobal(buf); }
+  }
   public static string Send(string printer, byte[] bytes) {
-    IntPtr h;
+    IntPtr h; int job = 0;
     if (!OpenPrinter(printer, out h, IntPtr.Zero)) return "OpenPrinter erreur " + Marshal.GetLastWin32Error();
     try {
       DOCINFOW di = new DOCINFOW(); di.pDocName = "Ticket caisse"; di.pDataType = "RAW";
-      if (StartDocPrinter(h, 1, di) == 0) return "StartDocPrinter erreur " + Marshal.GetLastWin32Error();
+      job = StartDocPrinter(h, 1, di);
+      if (job == 0) return "StartDocPrinter erreur " + Marshal.GetLastWin32Error();
       try {
         StartPagePrinter(h);
         int w;
@@ -180,8 +217,8 @@ public class CaisseRawPrn {
         if (!ok) return "WritePrinter erreur " + Marshal.GetLastWin32Error();
         if (w != bytes.Length) return "Ecriture partielle " + w + "/" + bytes.Length;
       } finally { EndDocPrinter(h); }
+      try { return Follow(h, job); } catch (Exception) { return "OK"; }
     } finally { ClosePrinter(h); }
-    return "OK";
   }
 }
 "@
@@ -212,19 +249,21 @@ export async function sendRawBytes(printerName, bytes) {
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
         {
           encoding: 'utf8',
-          timeout: 30000,
+          timeout: 45000,
           windowsHide: true,
           env: {
             ...process.env,
             CAISSE_PRINTER_NAME: String(printerName),
             CAISSE_RAW_FILE: file,
-            CAISSE_RAW_DLL: path.join(app.getPath('userData'), 'caisse-rawprn-v1.dll'),
+            CAISSE_RAW_DLL: path.join(app.getPath('userData'), 'caisse-rawprn-v2.dll'),
           },
         },
         (err, stdout) => resolve({ err, stdout: String(stdout || '').trim() })
       );
     });
     if (!out.err && out.stdout.endsWith('OK')) return { success: true };
+    const coince = /PANNE (\w+)$/.exec(out.stdout)?.[1];
+    if (coince) return { success: false, panne: true, code: coince, error: MESSAGES[coince] || 'Ticket bloqué dans la file de Windows' };
     return { success: false, error: out.stdout || (out.err && out.err.message) || 'Erreur inconnue' };
   } catch (e) {
     return { success: false, error: e.message };
@@ -233,11 +272,20 @@ export async function sendRawBytes(printerName, bytes) {
   }
 }
 
-/** Ticket HTML imprimé en image sur une imprimante ticket. Retourne { success, error }. */
-export async function printHtmlAsImage(html, printerName, { paperWidthMm = '72', copies = 1 } = {}) {
+/** Ticket HTML imprimé en image : en direct si l'imprimante a une adresse, sinon par Windows. */
+export async function printHtmlAsImage(html, printerName, { paperWidthMm = '72', copies = 1, direct = null } = {}) {
   const { rows, black, dots } = await renderTicketRows(html, paperWidthMm);
   if (!black) return { success: false, error: 'Ticket dessiné vide' };
   const one = escPosImage(rows, dots, { cut: true });
   const data = copies > 1 ? Buffer.concat(Array.from({ length: copies }, () => one)) : one;
+  if (direct) {
+    let res = await imprimerDirect(direct, data);
+    if (res.rienEnvoye && res.code === 'injoignable') {
+      const nouvelle = await relireAdresse(printerName, direct);
+      if (nouvelle) res = await imprimerDirect(nouvelle, data);
+    }
+    // Muette avant l'envoi : Windows prend le relais, sans risque de doublon. Autre panne : signalée, pas contournée.
+    if (res.success || direct.seule || res.code !== 'muette') return { ...res, panne: !res.success };
+  }
   return sendRawBytes(printerName, data);
 }

@@ -219,9 +219,12 @@ const resolveTarget = async (desiredName: unknown, role: string): Promise<Found 
 
 /** Imprimante réseau qui ne répond plus : on la cherche à nouveau (adresse IP changée) et on met à jour les réglages */
 const relocate = async (lost: Found): Promise<Found | null> => {
+  // Vue en même temps que la perdue, ou réglée pour un autre ticket : c'est sa jumelle, pas celle qu'on cherche
+  const ensemble = found.some((p) => p.id === lost.id) ? found.map((p) => p.label) : [];
+  const autres = new Set([...ensemble, ...ROLE_KEYS.map((k) => String(getSetting(k) || ''))]);
   await discover(true);
   const model = modelOf(lost.label);
-  const same = found.filter((p) => p.type === 'network' && p.id !== lost.id && model && modelOf(p.label) === model);
+  const same = found.filter((p) => p.type === 'network' && p.id !== lost.id && !autres.has(p.label) && model && modelOf(p.label) === model);
   const next = same.length === 1 ? same[0] : null;
   if (next) {
     ROLE_KEYS.forEach((k) => { if (getSetting(k) === lost.label) setSetting(k, next.label); });

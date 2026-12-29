@@ -12,6 +12,7 @@
 
 import { useEffect } from 'react';
 import { toast } from 'sonner';
+import { IMPRIMANTE_REVENUE } from '@/lib/etatImprimantes';
 import { supabase } from '@/lib/supabaseClient';
 import { onSignal, sendSignal } from '@/lib/signals';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
@@ -361,10 +362,14 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
     const timer = setInterval(periodic, POLL_MS);
     const onSetting = () => sweep();
     window.addEventListener('borne_kitchen_setting_changed', onSetting);
+    // Papier remis, câble rebranché : pas d'attente des 2 minutes
+    const onRevenue = () => { attempts.clear(); void sweep(); };
+    window.addEventListener(IMPRIMANTE_REVENUE, onRevenue);
     return () => {
       stopped = true;
       clearInterval(timer);
       window.removeEventListener('borne_kitchen_setting_changed', onSetting);
+      window.removeEventListener(IMPRIMANTE_REVENUE, onRevenue);
       stopLive();
       stopSignal();
       if (signalTimer) clearTimeout(signalTimer);

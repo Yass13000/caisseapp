@@ -53,6 +53,7 @@ import DeliveryPaymentModal, { type DeliveryPayChoice } from '@/components/Deliv
 import NewtonsCradleLoader from '@/components/NewtonsCradleLoader';
 import { CART_KEY, chargeKey, chargeLabel, clearCharge, getCharge, resolvePendingCharge, setCharge } from '@/lib/cardCharge';
 import { imprimerTicket } from '@/lib/ticketsRates';
+import { useSurveillanceImprimantes } from '@/lib/etatImprimantes';
 import { DELAI_ENREGISTREMENT_MS, avecDelai, estRefusDefinitif } from '@/lib/erreursBase';
 import { ORDER_STATE_COLUMNS, alertePointsNonDebites, decideOfflineUpdate, dejaEnregistree, isCancelledState, isPaidState, isSamePayment, keepSyncConflict, pendingSince, aReglerAuStand } from '@/lib/orderGuards';
 import { heureVenteHorsLigne } from '@/lib/ventesHorsCaisse';
@@ -1179,6 +1180,7 @@ const Caisse = () => {
 
   // Tickets cuisine des commandes payées à la borne (même caisse verrouillée)
   useBorneKitchenPrinting(posRestoId, isOnline);
+  useSurveillanceImprimantes();
 
   // Signaux du restaurant : menu modifié ailleurs (admin, autre caisse) → menu relu tout de suite,
   // au plus une fois toutes les 20 s même si les modifications s'enchaînent

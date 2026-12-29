@@ -9,6 +9,8 @@ import { exec } from 'child_process';
 import { configureTicketTemplates, escapeHtml, parseOrderItems, buildKitchenHtml, buildDriverSettlementHtml, buildZReportHtml, buildReceiptHtml } from './ticketTemplates.js';
 import { printHtmlAsImage, VIRTUAL_PRINTER } from './rasterPrint.js';
 import { resolvePaperWidthMm, windowsPrinterTexts } from './paperWidth.js';
+import { MESSAGES, adresseDansNom, chercher, envoyerDirect, etatDirect } from './liaisonDirecte.js';
+import { adresseDirecte, adressesConnues } from './imprimantesReseau.js';
 
 const { BrowserWindow, app } = electron;
 
@@ -158,12 +160,12 @@ async function getCachedLogoDataUrl(logoUrl, restaurantId) {
 async function getTargetPrinter(desiredPrinterName, mainWindow, role = 'caisse') {
   const win = mainWindow || BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
   if (!win) return null;
-  const printers = await win.webContents.getPrintersAsync();
-  if (!printers || printers.length === 0) return null;
+  const printers = (await win.webContents.getPrintersAsync()) || [];
 
   const findPrinterByName = (nameToFind) => {
     if (!nameToFind || typeof nameToFind !== 'string' || nameToFind.trim() === '') return null;
     const clean = nameToFind.trim();
+    if (adresseDansNom(clean)) return { name: clean };
     return printers.find(p => p.name === clean) || 
            printers.find(p => p.name.toLowerCase() === clean.toLowerCase());
   };
@@ -186,6 +188,7 @@ async function getTargetPrinter(desiredPrinterName, mainWindow, role = 'caisse')
   const configuredMatch = findPrinterByName(rolePrinterName);
   if (configuredMatch) return configuredMatch;
 
+  if (printers.length === 0) return null;
   let targetPrinter = printers.find(p => p.isDefault);
 
   if (!targetPrinter) {
@@ -196,8 +199,10 @@ async function getTargetPrinter(desiredPrinterName, mainWindow, role = 'caisse')
   }
 
   if (!targetPrinter) targetPrinter = printers[0];
-  
-  return targetPrinter;
+
+  // Imprimante réglée introuvable : le ticket sort quand même ailleurs, mais la caisse le dit
+  const voulue = String(desiredPrinterName || rolePrinterName || '').trim();
+  return voulue ? { ...targetPrinter, aLaPlaceDe: voulue } : targetPrinter;
 }
 
 function sendRawCommandToPrinter(printerName, byteString) {
@@ -394,6 +399,8 @@ const PrinterManager = {
     const deviceName = targetPrinter ? targetPrinter.name : '';
     const widthMm = resolvePaperWidthMm(windowsPrinterTexts(targetPrinter), settings.receipt_width);
 
+    const avis = targetPrinter?.aLaPlaceDe ? { warning: `« ${targetPrinter.aLaPlaceDe} » introuvable : sorti sur « ${deviceName} »` } : {};
+
     let htmlContent = '';
     if (isDriverSettlement) {
       htmlContent = buildDriverSettlementHtml(orderData, widthMm);
@@ -480,12 +487,15 @@ const PrinterManager = {
 
     // Impression directe en image (ticket net, rien de coupé), pilote Windows en secours.
     // Réglage « print_mode: driver » pour forcer l'ancien mode si une imprimante ne suit pas.
-    if (process.platform === 'win32' && deviceName && !VIRTUAL_PRINTER.test(deviceName) && settings.print_mode !== 'driver') {
+    const parAdresse = !!adresseDansNom(deviceName);
+    if (parAdresse || (process.platform === 'win32' && deviceName && !VIRTUAL_PRINTER.test(deviceName) && settings.print_mode !== 'driver')) {
       try {
-        const direct = await printHtmlAsImage(htmlContent, deviceName, { paperWidthMm: widthMm, copies: copiesCount });
-        if (direct.success) return { success: true, printerName: deviceName };
+        const direct = await printHtmlAsImage(htmlContent, deviceName, { paperWidthMm: widthMm, copies: copiesCount, direct: await adresseDirecte(deviceName) });
+        if (direct.success) return { success: true, printerName: deviceName, confirme: !!direct.confirme, bientotFini: !!direct.bientotFini, ...avis };
+        if (direct.panne || parAdresse) return { success: false, printerName: deviceName, code: direct.code, error: direct.error };
         console.warn(`[PrinterManager] Impression directe impossible sur "${deviceName}", passage par le pilote :`, direct.error);
       } catch (err) {
+        if (parAdresse) return { success: false, printerName: deviceName, error: err?.message || MESSAGES.erreur };
         console.warn(`[PrinterManager] Impression directe impossible sur "${deviceName}", passage par le pilote :`, err && err.message);
       }
     }
@@ -495,7 +505,7 @@ const PrinterManager = {
       lastResult = await runSinglePrintJob();
       if (!lastResult.success) break;
     }
-    return lastResult;
+    return { ...lastResult, ...avis };
   },
 
   async openDrawer(desiredPrinterName, mainWindow) {
@@ -510,6 +520,12 @@ const PrinterManager = {
       if (pinMode === '0') kickBytes = [27, 112, 0, 25, 250];
       else if (pinMode === '1') kickBytes = [27, 112, 1, 25, 250];
       else if (pinMode === 'dle') kickBytes = [16, 20, 1, 1, 1];
+
+      const adresse = settings.print_mode !== 'driver' || adresseDansNom(targetPrinter.name) ? await adresseDirecte(targetPrinter.name) : null;
+      if (adresse) {
+        const res = await envoyerDirect(adresse, Buffer.from(kickBytes));
+        if (res.success || adresse.seule) return res;
+      }
 
       if (process.platform === 'win32') {
         const kickCode = kickBytes.join(', ');
@@ -569,6 +585,31 @@ const PrinterManager = {
       isDefault: targetPrinter ? targetPrinter.isDefault : false,
       printersCount: printers.length
     };
+  },
+
+  /** Imprimantes du réseau pas encore installées dans Windows */
+  async chercherReseau() {
+    const deja = new Set(adressesConnues());
+    return (await chercher()).filter((a) => !deja.has(a.ip))
+      .map((a) => ({ name: `Imprimante réseau · ${a.ip}`, displayName: `Imprimante réseau · ${a.ip}`, description: 'Réseau', isDefault: false, status: 0 }));
+  },
+
+  /** État des imprimantes jointes en direct : [{ role, nom, code, message, bientotFini }] */
+  async etats(mainWindow) {
+    const res = [];
+    const settings = readSettingsFile();
+    for (const role of ['caisse', 'cuisine']) {
+      const p = await getTargetPrinter(null, mainWindow, role);
+      const adresse = p && settings.print_mode !== 'driver' ? await adresseDirecte(p.name) : null;
+      if (!adresse) { res.push({ role, nom: p?.name || '', direct: false }); continue; }
+      const deja = res.find((r) => r.nom === p.name);
+      if (deja) { res.push({ ...deja, role }); continue; }
+      const e = await etatDirect(adresse, 4000);
+      // Muette : souvent occupée par un ticket, ce n'est pas une panne
+      const code = e.code === 'muette' ? '' : e.code;
+      res.push({ role, nom: p.name, direct: true, code, message: code ? MESSAGES[code] : '', bientotFini: !!e.bientotFini });
+    }
+    return res;
   },
 
   getTargetPrinter
