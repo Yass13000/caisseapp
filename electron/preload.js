@@ -39,6 +39,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getOfflineOrders: () => ipcRenderer.invoke('get-offline-orders'),
   removeOfflineOrder: (offlineId) => ipcRenderer.invoke('remove-offline-order', offlineId),
 
+  // --- TERMINAL DE PAIEMENT DU RÉSEAU (tuyau.cjs) ---
+  terminalReseau: {
+    ouvrir: (o) => ipcRenderer.invoke('terminal-reseau:ouvrir', o),
+    lire: (o) => ipcRenderer.invoke('terminal-reseau:lire', o),
+    fermer: (o) => ipcRenderer.invoke('terminal-reseau:fermer', o)
+  },
+
   // --- ÉCRAN CLIENT (SECOND ÉCRAN) ---
   customerDisplay: {
     // Caisse → écran client

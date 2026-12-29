@@ -35,6 +35,7 @@ const PaiementTerminal = ({ terminal, amountCents, description, onDone }: Props)
   const [message, setMessage] = useState('Envoi au TPE…');
   const [detail, setDetail] = useState('');
   const [confirmManual, setConfirmManual] = useState(false);
+  const [confirmRetry, setConfirmRetry] = useState(false); // terminal impossible à relire : le caissier dit que rien n'est passé
 
   const [checking, setChecking] = useState(false);
   const [canVerify, setCanVerify] = useState(false);
@@ -57,6 +58,7 @@ const PaiementTerminal = ({ terminal, amountCents, description, onDone }: Props)
     const run = ++runRef.current;
     const alive = () => run === runRef.current && !doneRef.current;
     setConfirmManual(false);
+    setConfirmRetry(false);
     setCanVerify(false);
     setDetail('');
     setPhase('sending');
@@ -107,12 +109,17 @@ const PaiementTerminal = ({ terminal, amountCents, description, onDone }: Props)
       if (thenRetry) launch(); else checkingRef.current = false;
       return;
     }
+    if (!terminal.relire) {
+      checkingRef.current = false;
+      if (thenRetry) setConfirmRetry(true);
+      return;
+    }
     setChecking(true);
     setConfirmManual(false);
     setMessage('Lecture du paiement…');
     setDetail('');
     const run = runRef.current;
-    const lu: Relecture = await (terminal.relire?.({ reference: '', tx: txId, debut: 0 }) ?? Promise.resolve({ etat: 'inconnu' as const }))
+    const lu: Relecture = await terminal.relire({ reference: '', tx: txId, debut: 0 })
       .catch(() => ({ etat: 'inconnu' as const }));
     if (doneRef.current || run !== runRef.current) { checkingRef.current = false; return; }
     setChecking(false);
@@ -162,6 +169,7 @@ const PaiementTerminal = ({ terminal, amountCents, description, onDone }: Props)
   const cancel = () => {
     if (phase === 'sending') return;
     if (phase !== 'waiting') { finish({ ok: false }); return; }
+    if (terminal.consigneAnnulation) { setDetail(terminal.consigneAnnulation); return; }
     setPhase('cancelling');
     setMessage('Annulation sur le TPE…');
     terminal.annuler(); // l'issue arrive par le suivi en cours
@@ -203,7 +211,7 @@ const PaiementTerminal = ({ terminal, amountCents, description, onDone }: Props)
             </button>
           )}
 
-          {(phase === 'declined' || phase === 'error' || phase === 'unknown') && !confirmManual && (
+          {(phase === 'declined' || phase === 'error' || phase === 'unknown') && !confirmManual && !confirmRetry && (
             <>
               {phase === 'unknown' && canVerify && (
                 <button
@@ -241,6 +249,28 @@ const PaiementTerminal = ({ terminal, amountCents, description, onDone }: Props)
                   Le TPE affiche « Paiement accepté »
                 </button>
               )}
+            </>
+          )}
+
+          {confirmRetry && (
+            <>
+              <p className="px-2 pb-1 text-sm font-bold text-slate-600 text-center">
+                Regardez le ticket du TPE. Recommencez seulement si {euros(amountCents)} n'ont pas été débités.
+              </p>
+              <button
+                type="button"
+                onClick={() => start()}
+                className="h-14 rounded-2xl bg-blue-600 text-white font-black text-lg active:scale-[0.98] transition"
+              >
+                Non débité, réessayer
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmRetry(false)}
+                className="h-14 rounded-2xl bg-white border-2 border-slate-200 text-slate-700 font-black text-lg active:scale-[0.98] transition"
+              >
+                Retour
+              </button>
             </>
           )}
 

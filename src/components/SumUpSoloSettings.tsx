@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { StudioButton, StudioChoice, StudioInput, StudioNote, StudioStatus } from '@/components/ui/studio';
 import { toast } from 'sonner';
+import TerminalReseauReglage from '@/components/TerminalReseauReglage';
+import { choisirTerminalReseau, terminalReseau, type TerminalReseau } from '@/lib/terminal/caisseAp';
 import {
   type SoloReader,
   getSelectedReader,
@@ -23,6 +25,7 @@ const SumUpSoloSettings = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState(getSelectedReader()?.id || '');
+  const [reseau, setReseau] = useState(terminalReseau()); // TPE de la banque : un seul terminal à la fois
   const [showPair, setShowPair] = useState(false);
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
@@ -61,7 +64,15 @@ const SumUpSoloSettings = () => {
   const choose = (reader: SoloReader | null) => {
     selectReader(reader ? { id: reader.id, name: reader.name } : null);
     setSelectedId(reader?.id || '');
+    choisirTerminalReseau(null);
+    setReseau(null);
     toast.success(reader ? `Paiements carte sur « ${reader.name} »` : 'Paiement carte manuel');
+  };
+
+  const choisirReseau = (t: TerminalReseau | null) => {
+    choisirTerminalReseau(t);
+    setReseau(t);
+    if (t) { selectReader(null); setSelectedId(''); toast.success('TPE relié'); }
   };
 
   const pair = async () => {
@@ -75,7 +86,7 @@ const SumUpSoloSettings = () => {
       setShowPair(false);
       await refresh();
       // Premier TPE de la caisse : choisi d'office
-      if (!getSelectedReader()) choose({ ...reader, online: true } as SoloReader);
+      if (!getSelectedReader() && !terminalReseau()) choose({ ...reader, online: true } as SoloReader);
     } catch (err: any) {
       toast.error(err?.message || 'Appairage impossible.');
     } finally {
@@ -102,7 +113,8 @@ const SumUpSoloSettings = () => {
 
       <div className="flex flex-col gap-3">
         {/* Encaissement manuel : la caisse enregistre « Carte » sans piloter de TPE */}
-        <StudioChoice label="Manuel" detail="Sans TPE piloté" selected={!selectedId} onClick={() => choose(null)} />
+        <StudioChoice label="Manuel" detail="Sans TPE piloté" selected={!selectedId && !reseau} onClick={() => choose(null)} />
+        <TerminalReseauReglage actif={reseau} onChoisir={choisirReseau} />
         {readers.map((r) => {
           const usable = r.pairing === 'paired';
           const selected = selectedId === r.id;

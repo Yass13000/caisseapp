@@ -11,6 +11,7 @@ import { Readable } from 'stream';
 
 import PrinterManager from './printing/PrinterManager.js';
 import { setupAutoUpdate } from './updater.js';
+import tuyau from './tuyau.cjs';
 
 // Médias de l'écran client en cache local, servis à la page par caisse-media://ads/<fichier>
 // (doit être déclaré avant app.whenReady)
@@ -223,6 +224,14 @@ const ALLOWED_SETTINGS_KEYS = new Set([
   'customer_display_bg_gradient',
   'customer_display_ad_duration'
 ]);
+
+// Terminal de paiement du réseau : seulement pour la page de la caisse
+for (const action of ['ouvrir', 'lire', 'fermer']) {
+  ipcMain.handle(`terminal-reseau:${action}`, (event, o) => {
+    if (!isTrustedUrl(event.senderFrame?.url)) throw new Error('Commande refusée');
+    return tuyau[action](o);
+  });
+}
 
 ipcMain.on('get-setting-sync', (event, key, defaultValue) => {
   const settings = readSettingsFile();

@@ -61,6 +61,8 @@ export interface Connecteur {
   payer(demande: Demande): Promise<Resultat>;
   /** Demande l'annulation. true : prise en compte, l'issue arrive par payer() (le client a pu payer entre-temps) */
   annuler(): boolean;
+  /** Présent : l'annulation ne se fait que sur le terminal. Phrase à montrer, annuler() ne fait rien */
+  consigneAnnulation?: string;
   /** Absent : ce terminal ne sait pas dire après coup si un paiement est passé */
   relire?(paiement: { reference: string; tx?: string; debut: number }): Promise<Relecture>;
 }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { essaisContrat } from './terminal/essais-contrat.mts';
+import { essaisCaisseAp } from './terminal/essais-caisse-ap.mts';
 import { SITUATIONS, accelerer, charger, jusqua, plusTard, sumup } from './terminal/faux-sumup.mts';
 
 const racine = process.cwd();
@@ -15,14 +16,17 @@ const egal = (quoi: string, recu: unknown, attendu: unknown) => {
 };
 
 // 1. Fichiers communs. Après un changement voulu : recopier dans l'autre dépôt, puis mettre ici la nouvelle empreinte.
-const EMPREINTE = 'b10b89f8ada8e06e';
-const communs = ['src/lib/terminal/contrat.ts', ...['essais-contrat', 'faux-sumup', 'faux-terminal'].map((f) => `scripts/terminal/${f}.mts`)];
+const EMPREINTE = 'a019698d87773e90';
+const communs = [...['contrat', 'caisseAp', 'tuyau'].map((f) => `src/lib/terminal/${f}.ts`), 'electron/tuyau.cjs',
+  'android/app/src/main/java/com/project1/app/TerminalReseauPlugin.java',
+  ...['essais-contrat', 'essais-caisse-ap', 'faux-sumup', 'faux-terminal'].map((f) => `scripts/terminal/${f}.mts`)];
 const h = createHash('sha256');
 for (const f of communs) h.update(fs.readFileSync(path.join(racine, f)));
 egal('fichiers communs à la borne et à la caisse', h.digest('hex').slice(0, 16), EMPREINTE);
 
 // 2. Le contrat, contre un vrai lien réseau
 await essaisContrat(egal);
+await essaisCaisseAp(egal);
 
 // 3. SumUp Solo rangé dans le contrat
 localStorage.setItem('sumup_solo_api_url', 'https://essai.test');
