@@ -180,6 +180,7 @@ const warnNotDebited = (points: number, order: number | string, reason?: string)
     toast.error(`Commande ${order} : ${points} points non retirés`, {
       description: `${reason || 'Débit impossible'} · à retirer à la main`,
       duration: Infinity,
+      position: 'bottom-left',
       action: { label: 'Vu', onClick: () => {} },
     });
   } catch { /* l'alerte ne doit jamais gêner la vente */ }

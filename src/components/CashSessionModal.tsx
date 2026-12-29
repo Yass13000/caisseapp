@@ -225,6 +225,8 @@ const CashSessionModal = ({
           totalCash = round2(totalCash + amount);
         } else if (method.includes('titre') || method.includes('ticket') || method.includes('resto')) {
           totalTicketResto = round2(totalTicketResto + amount);
+        } else if (method.startsWith('offert') && amount === 0) {
+          // Commande offerte : rien d'encaissé, rien à signaler
         } else {
           totalCash = round2(totalCash + amount);
           unknownPayCount += 1;

@@ -32,6 +32,7 @@ const afficher = () => {
   toast.error(rates.length === 1 ? `${nom(rates[0])} non imprimé` : `${rates.length} tickets non imprimés`, {
     id: `tickets-rates-${moi}`,
     duration: Infinity,
+    position: 'bottom-left', // en haut, il couvrait « À emporter » et les catégories jusqu'au toucher
     description: rates.length === 1 ? rates[0].raison || undefined : rates.slice(-4).map(nom).join(', '),
     onDismiss: fermer,
     action: { label: 'Réimprimer', onClick: () => { ouvert = false; void reimprimer(); } },

@@ -16,6 +16,7 @@ import {
   ChefHat,
   Layers,
   Banknote,
+  Ticket,
   Ban,
   Gift,
   Tag,
@@ -360,18 +361,20 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
   const renderOriginIcon = (origin: string, size = 22) =>
     <MaskIcon src={ORIGIN_ICONS[origin] || ORIGIN_ICONS.Caisse} size={size} title={origin} />;
 
-  // Carte = sans contact, espèces = billet, fractionné = les deux
+  // Carte = sans contact, espèces = billet, titre-restaurant = ticket, fractionné = ceux utilisés
   const renderPaymentIcons = (method: string) => {
     const m = String(method || '').toLowerCase();
     const label = getPaymentMethodLabel(method);
     if (m.includes('attente') || m === 'pending') return <Clock size={22} className="text-amber-500" aria-label={label} />;
     if (m.startsWith('offert')) return <Gift size={22} className="text-violet-600" aria-label={method} title={method} />;
     const hasCard = /carte|cb|card/.test(m);
-    const hasCash = /esp|cash|counter/.test(m) || (!hasCard && !m.includes('fraction'));
+    const hasResto = /titre|ticket|resto|\btr:/.test(m);
+    const hasCash = /esp|cash|counter/.test(m) || (!hasCard && !hasResto && !m.includes('fraction'));
     return (
       <span className="flex items-center gap-2" title={label} aria-label={label}>
         {hasCard && <MaskIcon src="SVG/ttp.svg" size={30} className="text-blue-600" />}
         {hasCash && <Banknote size={24} className="text-emerald-600" />}
+        {hasResto && <Ticket size={22} className="text-orange-600" />}
       </span>
     );
   };

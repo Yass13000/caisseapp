@@ -219,7 +219,7 @@ export const printAppOrderTickets = async (order: any, restaurantId: string): Pr
         receipt.topBanner = 'COMMANDE APP';
         receipt.topBannerSub = [isOrderPaid(order) ? 'DÉJÀ PAYÉE' : 'À ENCAISSER', forTime].filter(Boolean).join('\n');
         const res = await api.printReceipt(receipt, getSetting('imprimante_caisse', undefined) || undefined);
-        if (!res?.success) toast.error(`Ticket caisse de la commande app ${order.order_number || ''} non imprimé : réimprimez-le depuis le suivi`, { duration: 15000 });
+        if (!res?.success) toast.error(`Ticket caisse de la commande app ${order.order_number || ''} non imprimé : réimprimez-le depuis le suivi`, { duration: 15000, position: 'bottom-left' });
       }
     } catch { /* la cuisine est servie : pas de nouvel essai */ }
   }
@@ -298,7 +298,7 @@ export const useBorneKitchenPrinting = (restaurantId: string | null, active: boo
           // Les autres caisses du restaurant essaient tout de suite (elles ont peut-être une imprimante qui marche)
           sendSignal('impression');
           if (n >= MAX_ATTEMPTS) {
-            toast.error(`Ticket cuisine ${claimed[0].order_number || ''} (${fromApp ? 'app' : 'borne'}) non imprimé : vérifiez l'imprimante cuisine`, { duration: 15000 });
+            toast.error(`Ticket cuisine ${claimed[0].order_number || ''} (${fromApp ? 'app' : 'borne'}) non imprimé : vérifiez l'imprimante cuisine`, { duration: 15000, position: 'bottom-left' });
           }
         }
       } finally {
