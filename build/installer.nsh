@@ -1,6 +1,22 @@
 ; Avant d'installer ou de désinstaller : ferme l'application, y compris ses fenêtres cachées
 ; (impression en cours, etc.). Sans ça, l'installateur restait bloqué sur « application ouverte ».
 !macro customCheckAppRunning
+  ; Mise à jour automatique : c'est la caisse qui a lancé cet installateur, puis elle se ferme.
+  ; On lui laisse 15 s pour le faire : la forcer trop tôt (/T) arrêterait aussi l'installateur.
+  ${If} ${isUpdated}
+    StrCpy $R7 0
+    ${Do}
+      nsExec::Exec `cmd /c tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /NH | find /I "${APP_EXECUTABLE_FILENAME}"`
+      Pop $0
+      ${If} $0 != 0
+        ${Break}
+      ${EndIf}
+      Sleep 1000
+      IntOp $R7 $R7 + 1
+    ${LoopUntil} $R7 >= 15
+    nsExec::Exec `taskkill /F /IM "${APP_EXECUTABLE_FILENAME}"`
+    Pop $0
+  ${EndIf}
   nsExec::Exec `taskkill /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
   Pop $0
   Sleep 1500
