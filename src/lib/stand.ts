@@ -75,6 +75,9 @@ export const useStand = (resto?: string | null): StandInfo | null => {
   return info;
 };
 
+/** Restaurant qui tient les bornes : l'hôte du stand pour ses deux caisses, sinon le restaurant lui-même */
+export const restoDesBornes = (resto: string | null): string | null => getStand(resto)?.hote || resto;
+
 /** Les autres restaurants du stand (vide hors stand) */
 export const standPartnerIds = (resto?: string | null): string[] =>
   resto ? (getStand(resto)?.restaurants || []).map(r => r.id).filter(id => id !== resto) : [];

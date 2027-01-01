@@ -14,6 +14,7 @@ import OrderArrivalSettings from '@/components/OrderArrivalSettings';
 import KioskManager from '@/components/KioskManager';
 import ApkUpdateRow from '@/components/ApkUpdateRow';
 import { pairedKiosks } from '@/lib/kioskRemote';
+import { restoDesBornes } from '@/lib/stand';
 import { lireEtatsImprimantes, type EtatImprimante } from '@/lib/etatImprimantes';
 import { can, isPinKnownLocally, loginStaffOnline, readStaffCache } from '@/lib/staff';
 import { getActiveRestaurantId } from '@/lib/supabaseClient';
@@ -401,7 +402,7 @@ const SettingsModal = ({ onClose, currentCategories, restaurantName, restaurantL
     { id: 'tickets', title: 'Ticket client', status: 'Mise en page auto', tone: 'idle' },
     { id: 'cuisine', title: 'Cuisine', status: 'Mise en page auto', tone: 'idle' },
     { id: 'commandes', title: 'Commandes', status: labelOf(ORDER_TYPES, defaultOrderType), tone: 'idle' },
-    { id: 'bornes', title: 'Bornes', status: (() => { const n = pairedKiosks(getActiveRestaurantId()).length; return n ? `${n} associée${n > 1 ? 's' : ''}` : 'Gestion à distance'; })(), tone: 'idle' },
+    { id: 'bornes', title: 'Bornes', status: (() => { const n = pairedKiosks(restoDesBornes(getActiveRestaurantId())).length; return n ? `${n} associée${n > 1 ? 's' : ''}` : 'Gestion à distance'; })(), tone: 'idle' },
     { id: 'ecran', title: 'Écran client', status: displayOn ? 'Activé' : 'Désactivé', tone: displayOn ? 'ok' : 'idle' },
     { id: 'paiement', title: 'Paiement', status: terminal ? (terminal.nom || 'Prêt') : 'Sans terminal', tone: terminal ? 'ok' : 'idle' },
     ...(can('profils') ? [{ id: 'utilisateurs', title: 'Utilisateurs', status: 'Profils et droits', tone: 'idle' as StudioTone }] : []),

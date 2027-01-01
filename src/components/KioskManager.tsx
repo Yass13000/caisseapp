@@ -6,6 +6,7 @@ import { tillId, tillName, useKiosks, type KioskView } from '@/lib/kioskRemote';
 import DeviceQr from '@/components/DeviceQr';
 import { PAIR_CODE_LENGTH, cleanCode, type DiagLine, type KioskCommand } from '@/lib/kioskLink';
 import { logAction } from '@/lib/staff';
+import { useStand } from '@/lib/stand';
 
 const SHEET_Z = 100050;
 const ACTIVITY = { libre: 'Libre', client: 'Client', paiement: 'Paiement', reglages: 'Réglages' } as const;
@@ -30,7 +31,9 @@ const status = (k: KioskView): { text: string; tone: StudioTone } => {
   return { text: ACTIVITY[k.state.activity] || 'En ligne', tone: 'ok' };
 };
 
-const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId }) => {
+const KioskManager: React.FC<{ restaurantId: string | null }> = ({ restaurantId: restoCaisse }) => {
+  // Stand : les bornes sont communes et vivent chez l'hôte, la caisse 2 pilote les mêmes que la caisse 1
+  const restaurantId = useStand(restoCaisse)?.hote || restoCaisse;
   const { kiosks, tillAllowed, connected, send, waitRestart, pair, forget, supported } = useKiosks(restaurantId);
   const [openId, setOpenId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
