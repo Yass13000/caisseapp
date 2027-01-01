@@ -5,6 +5,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { tillName } from '@/lib/kioskRemote';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
 import { startSignals, onSignal } from '@/lib/signals';
 import { CARTE_A_RELIRE, carteEnPanne } from '@/lib/carteSecours';
@@ -1005,7 +1006,7 @@ const Caisse = () => {
       restaurantId: posRestoId,
       deviceId,
       deviceType: 'pos',
-      deviceName: 'Caisse Principale',
+      deviceName: tillName(),
       ...(magasins.liste ? { magasin: magasins.numero } : {}),
     });
   }, [posRestoId, magasins.numero, !!magasins.liste]);

@@ -53,7 +53,9 @@ export const tillId = (): string => {
   return id;
 };
 
-export const tillName = () => `Caisse ${tillId().replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`;
+/** Nom donné à l'ajout dans « Écrans » ; sinon un nom tiré de l'identifiant */
+export const garderNom = (nom?: string | null) => { if (nom?.trim()) localStorage.setItem('pos_nom', nom.trim()); };
+export const tillName = () => localStorage.getItem('pos_nom') || `Caisse ${tillId().replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`;
 
 const goodState = (s: any): s is KioskState =>
   !!s && typeof s.id === 'string' && typeof s.name === 'string' && typeof s.session === 'string' && s.id.length < 80 && s.name.length < 60;
