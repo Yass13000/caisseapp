@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { magasinConnu, magasinDeCaisse, nomDuMagasin } from '@/lib/magasin';
 import { detailTva } from '@/lib/prix';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -237,7 +238,7 @@ const CashSessionModal = ({
       const openingFloatVal = round2(session.opening_float ?? session.opening_cash_balance ?? 0);
       const expectedCashVal = round2(openingFloatVal + totalCash);
 
-      const restoName = resto?.restaurant_name || resto?.name || 'VOTRE RESTAURANT';
+      const restoName = nomDuMagasin(activeRestoId, resto?.restaurant_name || resto?.name || 'VOTRE RESTAURANT', session.magasin);
       const tvaRate = Number(resto?.tva ?? 10);
       const { ht: totalHT, vat: totalTVA } = detailTva(totalSales, tvaRate);
 
@@ -360,10 +361,12 @@ const CashSessionModal = ({
     try {
       const activeRestoId = getActiveRestaurantId() || RESTAURANT_ID;
 
+      if (!(await magasinConnu(activeRestoId))) { toast.error('Choisissez le magasin de cette caisse'); return; }
+
       // Déjà ouverte sur un autre poste (ou juste avant une coupure) : on la reprend, jamais deux sessions
       const { data: existing, error: existingErr } = await supabase
         .from('cash_sessions').select('id')
-        .eq('restaurant_id', activeRestoId).eq('status', 'OPEN').is('closed_at', null)
+        .eq('restaurant_id', activeRestoId).eq('magasin', magasinDeCaisse(activeRestoId)).eq('status', 'OPEN').is('closed_at', null)
         .order('opened_at', { ascending: false }).limit(1).maybeSingle();
       if (existingErr) throw existingErr;
       if (existing?.id) {
@@ -378,6 +381,7 @@ const CashSessionModal = ({
         .from('cash_sessions')
         .insert([{
           restaurant_id: activeRestoId,
+          magasin: magasinDeCaisse(activeRestoId),
           opening_float: floatAmount,
           opening_cash_balance: floatAmount,
           status: 'OPEN',

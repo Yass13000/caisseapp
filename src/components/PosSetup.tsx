@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase } from '@/lib/supabaseClient';
+import { garderMagasin } from '@/lib/magasin';
 import DeviceQr from '@/components/DeviceQr';
 import { ADMIN_URL, tillName } from '@/lib/kioskRemote';
 import { StudioButton, StudioSheet } from '@/components/ui/studio';
@@ -62,11 +63,13 @@ export const PosSetup: React.FC<PosSetupProps> = ({ children, forceShow = false 
   }, []);
 
   // Déblocage et sauvegarde
-  const persistConfiguration = useCallback(async (cleanRestoId: string) => {
+  const persistConfiguration = useCallback(async (cleanRestoId: string, magasin?: number | null) => {
     const validId = String(cleanRestoId).trim();
     if (!validId || isPairedHandledRef.current) return;
 
     isPairedHandledRef.current = true;
+    // Stand : numéro donné à l'ajout ; sans numéro, la caisse le demande
+    garderMagasin(validId, magasin || null);
     localStorage.setItem('pos_restaurant_id', validId);
     localStorage.setItem('admin_override_restaurant_id', validId);
 
@@ -165,7 +168,7 @@ export const PosSetup: React.FC<PosSetupProps> = ({ children, forceShow = false 
     const channel = supabase.channel(channelName)
       .on('broadcast', { event: 'pair_success' }, (payload) => {
         const rId = payload?.payload?.restaurant_id || payload?.payload?.restaurantId;
-        if (rId) persistConfiguration(rId);
+        if (rId) persistConfiguration(rId, payload?.payload?.magasin);
       })
       .on(
         'postgres_changes',
@@ -178,7 +181,7 @@ export const PosSetup: React.FC<PosSetupProps> = ({ children, forceShow = false 
         (payload) => {
           const row = payload.new;
           if (row && (row.status === 'PAIRED' || row.status === 'paired') && row.restaurant_id) {
-            persistConfiguration(row.restaurant_id);
+            persistConfiguration(row.restaurant_id, row.magasin);
           }
         }
       )
@@ -190,12 +193,12 @@ export const PosSetup: React.FC<PosSetupProps> = ({ children, forceShow = false 
       try {
         const { data } = await supabase
           .from('screen_pairings')
-          .select('status, restaurant_id')
+          .select('status, restaurant_id, magasin')
           .eq('pairing_code', pairingCode)
           .maybeSingle();
 
         if (data && (data.status === 'PAIRED' || data.status === 'paired') && data.restaurant_id) {
-          persistConfiguration(data.restaurant_id);
+          persistConfiguration(data.restaurant_id, data.magasin);
         }
       } catch (e) {
         // Erreur réseau temporaire ignorée

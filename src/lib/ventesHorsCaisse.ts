@@ -19,14 +19,14 @@ const MAX_JOURS = 7;
 export async function rattacherVentesCaisseFermee(restaurantId: string, sessionId: string): Promise<number | null> {
   try {
     const { data: ouverte, error: e1 } = await supabase.from('cash_sessions')
-      .select('id, opened_at, status, closed_at')
+      .select('id, opened_at, status, closed_at, magasin')
       .eq('id', sessionId).eq('restaurant_id', restaurantId).maybeSingle();
     if (e1) return null;
     if (!ouverte || ouverte.closed_at || String(ouverte.status).toUpperCase() !== 'OPEN') return 0;
 
     const { data: avant, error: e2 } = await supabase.from('cash_sessions')
       .select('closed_at')
-      .eq('restaurant_id', restaurantId).neq('id', sessionId).not('closed_at', 'is', null)
+      .eq('restaurant_id', restaurantId).eq('magasin', ouverte.magasin).neq('id', sessionId).not('closed_at', 'is', null)
       .order('closed_at', { ascending: false }).limit(1).maybeSingle();
     if (e2) return null;
     if (!avant?.closed_at) return 0; // première ouverture : rien « depuis la dernière clôture »
@@ -38,7 +38,7 @@ export async function rattacherVentesCaisseFermee(restaurantId: string, sessionI
     // settled_at : livraison prise avant la clôture, encaissée au livreur après
     const { data, error } = await supabase.from('orders')
       .update({ session_id: sessionId })
-      .eq('restaurant_id', restaurantId)
+      .eq('restaurant_id', restaurantId).eq('magasin', ouverte.magasin)
       .is('session_id', null)
       .eq('is_paid', true)
       .neq('status', 'Annulée')

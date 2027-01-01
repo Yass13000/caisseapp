@@ -8,6 +8,7 @@
 // La répartition espèces / CB / titres-restaurant suit EXACTEMENT le calcul du Z
 // (CashSessionModal) : ce qui est rendu ou encaissé ici retombe juste au comptage du tiroir.
 
+import { magasinDeCaisse } from '@/lib/magasin';
 import { supabase } from '@/lib/supabaseClient';
 
 export interface PayBreakdown { cash: number; card: number; tr: number } // en centimes
@@ -169,7 +170,7 @@ export const fetchOpenSession = async (restaurantId: string | null): Promise<str
   if (!restaurantId) return null;
   const { data, error } = await supabase
     .from('cash_sessions').select('id')
-    .eq('restaurant_id', restaurantId).eq('status', 'OPEN').is('closed_at', null)
+    .eq('restaurant_id', restaurantId).eq('magasin', magasinDeCaisse(restaurantId)).eq('status', 'OPEN').is('closed_at', null)
     .order('opened_at', { ascending: false }).limit(1).maybeSingle();
   if (error) return undefined;
   return data?.id ?? null;

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { magasinDeCaisse } from '@/lib/magasin';
 import React, { createContext, useContext, useReducer, useEffect } from 'react';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
@@ -224,7 +225,7 @@ export const CartProvider = ({ children }: { children: React.ReactNode }) => {
           const { data: openSession } = await supabase
             .from('cash_sessions')
             .select('id')
-            .eq('restaurant_id', activeRestoId)
+            .eq('restaurant_id', activeRestoId).eq('magasin', magasinDeCaisse(activeRestoId))
             .eq('status', 'OPEN')
             .is('closed_at', null)
             .order('opened_at', { ascending: false })

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { aReglerIci, magasinDeCaisse } from '@/lib/magasin';
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -89,7 +90,9 @@ const myRestoId = (): string =>
   || RESTAURANT_ID;
 
 /** Stand : la vente appartient à la société qui encaisse, son ticket client porte donc son nom. Hors stand : rien. */
-const vendeur = (order: any): { restaurant_id?: string } => (isPartnerOrder(myRestoId(), order) ? { restaurant_id: myRestoId() } : {});
+const vendeur = (order: any): { restaurant_id?: string; magasin: number } => ({
+  ...(isPartnerOrder(myRestoId(), order) ? { restaurant_id: myRestoId() } : {}), magasin: magasinDeCaisse(myRestoId()),
+});
 
 const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTAURANT" }: OrderTrackerModalProps) => {
   const [orders, setOrders] = useState<any[]>([]);
@@ -287,7 +290,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
     const { data, error } = await supabase
       .from('cash_sessions')
       .select('id')
-      .eq('restaurant_id', restoId)
+      .eq('restaurant_id', restoId).eq('magasin', magasinDeCaisse(restoId))
       .eq('status', 'OPEN')
       .is('closed_at', null)
       .order('opened_at', { ascending: false })
@@ -326,7 +329,7 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
         const c = sessionOpenCacheRef.current;
         if (!c || c.restoId !== activeRestoId || Date.now() - c.at > 5 * 60000) {
           const { data: openSession, error: sessionErr } = await supabase.from('cash_sessions').select('opened_at')
-            .eq('restaurant_id', activeRestoId).eq('status', 'OPEN').is('closed_at', null)
+            .eq('restaurant_id', activeRestoId).eq('magasin', magasinDeCaisse(activeRestoId)).eq('status', 'OPEN').is('closed_at', null)
             .order('opened_at', { ascending: false }).limit(1).maybeSingle();
           if (!sessionErr) sessionOpenCacheRef.current = { restoId: activeRestoId, at: Date.now(), openedAt: (openSession as any)?.opened_at ?? null };
         }
@@ -334,12 +337,12 @@ const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTA
       }
       const endOfDay = endOfDayLocal.toISOString();
 
-      const { data, error } = await supabase
+      const { data, error } = await aReglerIci(supabase
         .from('orders')
         .select('*')
         .eq('restaurant_id', activeRestoId)
         .eq('is_paid', false) 
-        .neq('status', 'Annulée') 
+        .neq('status', 'Annulée'), activeRestoId)
         .gte('created_at', startOfDay)
         .lte('created_at', endOfDay)
         .order('created_at', { ascending: sortOrderRef.current === 'asc' });

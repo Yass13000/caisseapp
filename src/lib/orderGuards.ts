@@ -55,7 +55,7 @@ const contenu = (v: any): string => {
 /** Ticket en attente dont la réponse s'est perdue : la base a-t-elle déjà tout ? (l'état et la session vivent leur vie) */
 export const dejaEnregistree = (current: any, ticket: any): boolean =>
   !!current && !isPaidState(current) && !isCancelledState(current)
-  && Object.keys(ticket).every(k => ['status', 'session_id'].includes(k) || ticket[k] === undefined || contenu(current[k]) === contenu(ticket[k]));
+  && Object.keys(ticket).every(k => ['status', 'session_id', 'magasin'].includes(k) || ticket[k] === undefined || contenu(current[k]) === contenu(ticket[k]));
 
 /** Alerte « points non débités » écrite dans le commentaire d'une vente gardée en local */
 export const alertePointsNonDebites = (comment: unknown): string | null =>

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { magasinDeCaisse } from '@/lib/magasin';
 import React, { useState, useEffect, useRef, useMemo, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
@@ -344,7 +345,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
       const { data: activeSession } = await supabase
         .from('cash_sessions')
         .select('opened_at')
-        .eq('restaurant_id', activeRestoId)
+        .eq('restaurant_id', activeRestoId).eq('magasin', magasinDeCaisse(activeRestoId))
         .eq('status', 'OPEN')
         .order('opened_at', { ascending: false })
         .limit(1)
@@ -357,7 +358,7 @@ const OrdersDashboardModal = ({ onClose }: DashboardProps) => {
         const { data: lastSession } = await supabase
           .from('cash_sessions')
           .select('opened_at')
-          .eq('restaurant_id', activeRestoId)
+          .eq('restaurant_id', activeRestoId).eq('magasin', magasinDeCaisse(activeRestoId))
           .order('opened_at', { ascending: false })
           .limit(1)
           .maybeSingle();

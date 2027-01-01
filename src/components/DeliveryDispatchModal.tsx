@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { magasinDeCaisse } from '@/lib/magasin';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Bike, MapPin, CheckCircle2, RefreshCw, Send, Banknote, AlertTriangle, Clock, Compass,
@@ -1134,7 +1135,7 @@ export const DeliveryDispatchModal: React.FC<{ searchQuery?: string }> = ({ sear
     const { data, error } = await supabase
       .from('cash_sessions')
       .select('id')
-      .eq('restaurant_id', activeRestoId)
+      .eq('restaurant_id', activeRestoId).eq('magasin', magasinDeCaisse(activeRestoId))
       .eq('status', 'OPEN')
       .is('closed_at', null)
       .order('opened_at', { ascending: false })

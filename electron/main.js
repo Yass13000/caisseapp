@@ -192,6 +192,7 @@ function readSettingsFile() {
 
 const ALLOWED_SETTINGS_KEYS = new Set([
   'pos_restaurant_id',
+  'pos_magasin',
   'pos_pin',
   'auto_print_receipt',
   'print_kitchen_ticket',

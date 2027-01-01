@@ -6,6 +6,8 @@ export interface DevicePresence {
   device_id: string;
   device_type: DeviceKind;
   device_name: string;
+  /** Stand : magasin de cette caisse */
+  magasin?: number;
   online_since: string;
 }
 
@@ -14,7 +16,7 @@ export const devicePresenceChannel = (restaurantId: string) => `devices_${restau
 /** À appeler une fois l'appareil associé. Renvoie une fonction pour se retirer. */
 export const announceDevicePresence = (
   supabase: SupabaseClient,
-  params: { restaurantId: string; deviceId: string; deviceType: DeviceKind; deviceName: string }
+  params: { restaurantId: string; deviceId: string; deviceType: DeviceKind; deviceName: string; magasin?: number }
 ): (() => void) => {
   const channel = supabase.channel(devicePresenceChannel(params.restaurantId), {
     config: { presence: { key: params.deviceId } },
@@ -23,6 +25,7 @@ export const announceDevicePresence = (
     device_id: params.deviceId,
     device_type: params.deviceType,
     device_name: params.deviceName,
+    ...(params.magasin ? { magasin: params.magasin } : {}),
     online_since: new Date().toISOString(),
   };
   channel.subscribe((status) => {

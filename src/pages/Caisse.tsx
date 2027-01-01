@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { aReglerIci, garderMagasin, magasinConnu, magasinDeCaisse, nomDuMagasin, useMagasins } from '@/lib/magasin';
 import { enCentimes, premierPrix, prixTaille, somme } from '@/lib/prix';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -7,6 +8,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { supabase, RESTAURANT_ID } from '@/lib/supabaseClient';
 import { startSignals, onSignal } from '@/lib/signals';
 import { CARTE_A_RELIRE, carteEnPanne } from '@/lib/carteSecours';
+import { StudioCard, StudioRow, StudioSheet } from '@/components/ui/studio';
 import { garderSession, sessionGardee } from '@/lib/ouvertureGardee';
 import { subscribeOrders, ordersLiveConnected } from '@/lib/ordersLive';
 import { useStand, standPartnerIds } from '@/lib/stand';
@@ -985,6 +987,8 @@ const Caisse = () => {
   }, []);
 
   // Présence en direct (Supabase Realtime) : signale au panneau admin que cette caisse est allumée
+  const restoRendu = useMemo(() => getActiveRestaurantId() || RESTAURANT_ID, [posRestoId]);
+  const magasins = useMagasins(restoRendu);
   useEffect(() => {
     if (!posRestoId) return;
     let deviceId: string | null = null;
@@ -1002,8 +1006,9 @@ const Caisse = () => {
       deviceId,
       deviceType: 'pos',
       deviceName: 'Caisse Principale',
+      ...(magasins.liste ? { magasin: magasins.numero } : {}),
     });
-  }, [posRestoId]);
+  }, [posRestoId, magasins.numero, !!magasins.liste]);
 
   useEffect(() => {
     const loadMapping = async () => {
@@ -1103,8 +1108,8 @@ const Caisse = () => {
   const [pendingPaymentCount, setPendingPaymentCount] = useState(0);
   // Stand (deux restaurants, une borne) : les commandes borne non payées de l'autre restaurant comptent aussi.
   // Hors stand : liste vide, le compteur fonctionne exactement comme avant.
-  const restoRendu = useMemo(() => getActiveRestaurantId() || RESTAURANT_ID, [posRestoId]);
   const standInfo = useStand(restoRendu);
+  const infosTicket = { ...restaurantInfo, name: nomDuMagasin(restoRendu, restaurantInfo.name) };
   const standPartnersKey = standInfo ? standPartnerIds(restoRendu).join(',') : '';
   useEffect(() => {
     const restoId = getActiveRestaurantId() || RESTAURANT_ID;
@@ -1120,18 +1125,18 @@ const Caisse = () => {
       // Service qui passe minuit : on repart de l'ouverture de la caisse
       if (!sessionCache || Date.now() - sessionCache.at > 5 * 60000) {
         const { data: openSession, error: sessionErr } = await supabase.from('cash_sessions').select('opened_at')
-          .eq('restaurant_id', restoId).eq('status', 'OPEN').is('closed_at', null)
+          .eq('restaurant_id', restoId).eq('magasin', magasinDeCaisse(restoId)).eq('status', 'OPEN').is('closed_at', null)
           .order('opened_at', { ascending: false }).limit(1).maybeSingle();
         if (!sessionErr) sessionCache = { at: Date.now(), openedAt: (openSession as any)?.opened_at ?? null };
       }
       const start = pendingSince(sessionCache?.openedAt, now);
       const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
-      const { count, error } = await supabase
+      const { count, error } = await aReglerIci(supabase
         .from('orders')
         .select('id', { count: 'exact', head: true })
         .eq('restaurant_id', restoId)
         .eq('is_paid', false)
-        .neq('status', 'Annulée')
+        .neq('status', 'Annulée'), restoId)
         .gte('created_at', start)
         .lte('created_at', end);
       let partnerCount = 0;
@@ -1274,14 +1279,16 @@ const Caisse = () => {
 
   // Session réellement ouverte en base pour ce restaurant.
   // string = id ouvert, null = aucune session ouverte, undefined = base injoignable
-  const fetchOpenSessionId = async (autreResto?: string): Promise<string | null | undefined> => {
+  const fetchOpenSessionId = async (autreResto?: string, autreMagasin?: number): Promise<string | null | undefined> => {
     const restoId = autreResto || posRestoId || getActiveRestaurantId();
     if (!restoId) return null;
     try {
+      // Stand : magasin pas encore connu, on ne devine pas dans quel Z vont les ventes
+      if (!autreMagasin && !(await avecDelai(magasinConnu(restoId), 5000))) return undefined;
       const { data, error } = await avecDelai(supabase
         .from('cash_sessions')
         .select('id')
-        .eq('restaurant_id', restoId)
+        .eq('restaurant_id', restoId).eq('magasin', autreMagasin || magasinDeCaisse(restoId))
         .eq('status', 'OPEN')
         .is('closed_at', null)
         .order('opened_at', { ascending: false })
@@ -1332,9 +1339,11 @@ const Caisse = () => {
 
         const restoTicket = String(supabasePayload.restaurant_id || restoCourant);
         let sessionTicket: string | null | undefined = openSessionId;
-        if (restoTicket !== restoCourant) {
-          if (!sessionsAilleurs.has(restoTicket)) sessionsAilleurs.set(restoTicket, await fetchOpenSessionId(restoTicket));
-          sessionTicket = sessionsAilleurs.get(restoTicket);
+        const magasinTicket = Number(supabasePayload.magasin) || magasinDeCaisse(restoTicket);
+        if (restoTicket !== restoCourant || magasinTicket !== magasinDeCaisse(restoCourant)) {
+          const ailleurs = `${restoTicket}|${magasinTicket}`;
+          if (!sessionsAilleurs.has(ailleurs)) sessionsAilleurs.set(ailleurs, await fetchOpenSessionId(restoTicket, magasinTicket));
+          sessionTicket = sessionsAilleurs.get(ailleurs);
         }
 
         if (supabasePayload.session_id !== sessionTicket) {
@@ -2066,7 +2075,7 @@ const Caisse = () => {
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
       let receiptPrint: Promise<void> = Promise.resolve();
       if (getSecureSetting('auto_print_receipt', 'true') !== 'false') {
-        receiptPrint = generateAndPrintReceipt(restaurantInfo, number, orderType, fields.payment_method, savedLines, subtotal, activeDeliveryFee, newCents / 100, fields.cash_amount, effectiveClient, optionGroupMapping);
+        receiptPrint = generateAndPrintReceipt(infosTicket, number, orderType, fields.payment_method, savedLines, subtotal, activeDeliveryFee, newCents / 100, fields.cash_amount, effectiveClient, optionGroupMapping);
       }
       if (isKitchenTicketEnabled && kitchenDelta) {
         receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(number, comment || '', effectiveClient?.name || '', kitchenDelta); }, 500));
@@ -2499,6 +2508,7 @@ const Caisse = () => {
         // Référence unique de la vente : la synchro hors-ligne ne l'insère jamais deux fois
         ...(loadedOrderId ? {} : { checkout_reference: offlineId }),
         restaurant_id: activeRestoId,
+        magasin: magasinDeCaisse(activeRestoId),
         total_price: recordedTotal,
         ...discountFields,
         delivery_fee: activeDeliveryFee, 
@@ -2550,7 +2560,7 @@ const Caisse = () => {
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
           if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
-            receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+            receiptPrint = generateAndPrintReceipt(infosTicket, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
           
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -2689,7 +2699,7 @@ const Caisse = () => {
           && (await avecDelai(claimTickets(loadedOrderId), 6000).catch(() => 'error')) === 'taken';
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
         if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
-          receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+          receiptPrint = generateAndPrintReceipt(infosTicket, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
         }
         
         const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -2752,7 +2762,7 @@ const Caisse = () => {
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
           if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
-            receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+            receiptPrint = generateAndPrintReceipt(infosTicket, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
 
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -2842,6 +2852,7 @@ const Caisse = () => {
         // Référence unique de la vente : la synchro hors-ligne ne l'insère jamais deux fois
         ...(loadedOrderId ? {} : { checkout_reference: offlineId }),
         restaurant_id: activeRestoId,
+        magasin: magasinDeCaisse(activeRestoId),
         total_price: dueTotal,
         ...reductionFields,
         delivery_fee: activeDeliveryFee, 
@@ -2870,7 +2881,7 @@ const Caisse = () => {
           const note = deliveryPayNote(deliveryPay, dueTotal);
           const baseComment = orderPayload.comment ? `${orderPayload.comment} | ` : '';
           receiptPrint = generateAndPrintReceipt(
-            restaurantInfo, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
+            infosTicket, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
             reductionTicket ? [...cartState.items, { name: `REMISE ${reductionTicket.label}`, quantity: 1, price: -reductionTicket.amount, isSolo: false }] : cartState.items,
             subtotal, activeDeliveryFee, dueTotal, 0,
             { ...(effectiveClient || {}), comment: `${baseComment}${note}` }, optionGroupMapping
@@ -3124,7 +3135,7 @@ const Caisse = () => {
             ) : (
               <Store size={14} className="text-primary" />
             )}
-            <span>{restaurantInfo?.name || "Caisse Principale"}</span>
+            <span>{nomDuMagasin(restoRendu, restaurantInfo?.name || "Caisse Principale")}</span>
           </div>
         </div>
         <div className="absolute left-1/2 -translate-x-1/2 text-white font-black text-[13px] tracking-[0.2em]"><LiveClock kind="time" /></div>
@@ -3581,6 +3592,13 @@ const Caisse = () => {
           <PaymentModal subtotal={finalTotal} deliveryFee={activeDeliveryFee} reduction={reductionTicket ? { cents: reductionCents, label: reductionTicket.label, reason: 'Promo', reprise: true } : null} themeColors={themeColors} onClose={() => setIsPaymentModalOpen(false)} onConfirm={payWithTerminal} onOffer={(d: any) => { if (blockedByCharge()) return; finalizePayment('', 0, d); }} isProcessing={isProcessing} />
         )}
       </AnimatePresence>
+
+      {/* Stand : tant que le magasin n'est pas choisi, rien ne peut être encaissé */}
+      <StudioSheet open={magasins.aChoisir} title="Magasin" zIndex={20000}>
+        <StudioCard>
+          {(magasins.liste || []).map((m) => <StudioRow key={m.numero} label={m.nom} onClick={() => { garderMagasin(restoRendu, m.numero); setCurrentSessionId(null); }} />)}
+        </StudioCard>
+      </StudioSheet>
 
       {isCashSessionModalOpen && (
         <CashSessionModal 

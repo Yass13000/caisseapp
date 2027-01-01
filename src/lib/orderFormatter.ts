@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { nomDuMagasin } from '@/lib/magasin';
 import { supabase } from '@/lib/supabaseClient';
 import { ORDER_TYPE_ID } from './orderTypes';
 import { resolveBaseUnitPrice, savedLineTotal } from './loadedOrderPricing';
@@ -989,8 +990,8 @@ export const buildReceiptPayloadFromOrder = async (
 
       if (restoData) {
         restoInfo = {
-          name: restoData.restaurant_name || restoData.name || 'VOTRE RESTAURANT',
-          restaurant_name: restoData.restaurant_name || restoData.name || 'VOTRE RESTAURANT',
+          name: nomDuMagasin(targetRestoId, restoData.restaurant_name || restoData.name || 'VOTRE RESTAURANT', order.magasin),
+          restaurant_name: nomDuMagasin(targetRestoId, restoData.restaurant_name || restoData.name || 'VOTRE RESTAURANT', order.magasin),
           address: restoData.address || null,
           phone: restoData.phone || null,
           tva: (restoData.tva !== null && restoData.tva !== undefined) ? Number(restoData.tva) : 10,

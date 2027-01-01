@@ -1,6 +1,8 @@
 // Dernière ouverture de caisse connue, gardée sur l'appareil : rallumée sans internet, la caisse sait qu'elle
 // est ouverte et encaisse encore. Écrite seulement sur réponse de la base (ou ouverture / clôture faite ici).
 // Sans risque : au retour d'internet, l'envoi des ventes revérifie l'ouverture (syncOfflineOrders).
+import { magasinDeCaisse } from '@/lib/magasin';
+
 const CLE = 'relais_session';
 let ecrite: string | null = null;
 
@@ -11,9 +13,12 @@ const lire = (): string => {
   try { return localStorage.getItem(CLE) ?? String(api()?.getSetting?.(CLE, '') || ''); } catch { return ''; }
 };
 
+/** Stand : l'ouverture d'un magasin ne sert jamais à la caisse de l'autre */
+const proprietaire = (resto: string) => (magasinDeCaisse(resto) > 1 ? `${resto}#${magasinDeCaisse(resto)}` : resto);
+
 export const garderSession = (resto: string | null, id: string | null) => {
   if (!resto) return;
-  const v = id ? `${resto}|${id}` : '';
+  const v = id ? `${proprietaire(resto)}|${id}` : '';
   if (ecrite === null) ecrite = lire();
   if (v === ecrite) return;
   ecrite = v;
@@ -22,5 +27,5 @@ export const garderSession = (resto: string | null, id: string | null) => {
 };
 export const sessionGardee = (resto: string | null): string | null => {
   const [r, id] = lire().split('|');
-  return resto && r === resto && id ? id : null;
+  return resto && r === proprietaire(resto) && id ? id : null;
 };

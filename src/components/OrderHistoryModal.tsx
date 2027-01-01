@@ -32,6 +32,7 @@ import { MaskIcon } from '@/components/MaskIcon';
 import { requirePermission } from '@/components/PermissionGate';
 import { getCurrentUser, logAction } from '@/lib/staff';
 import { CancelPaidOrderSheet } from '@/components/PaidOrderSheets';
+import { magasinDeCaisse } from '@/lib/magasin';
 import { cancelBlockReason, correctBlockReason, fetchOpenSession, fetchCorrections, isKitchenDone, euros, totalOf } from '@/lib/paidOrderCorrection';
 import { HelpButton } from '@/components/help/HelpCenter';
 import { LectureRatee } from '@/components/LectureRatee';
@@ -184,7 +185,7 @@ const OrderHistoryModal = ({ onClose, restaurantName = "VOTRE RESTAURANT", onCor
       const { data, error } = await supabase
         .from('orders')
         .select('*')
-        .eq('restaurant_id', activeRestoId)
+        .eq('restaurant_id', activeRestoId).eq('magasin', magasinDeCaisse(activeRestoId))
         // Commandes encaissées + commandes annulées (consignées, jamais supprimées)
         .or('is_paid.eq.true,status.eq.Annulée')
         .gte('created_at', startOfDay)

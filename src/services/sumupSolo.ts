@@ -3,6 +3,7 @@
 // qui garde la clé SumUp du restaurant. Ici : réglages locaux de cette caisse + appels au serveur.
 
 import { deviceToken } from '@/lib/deviceBadge';
+import { magasinDeCaisse } from '@/lib/magasin';
 
 export interface SoloReader {
   id: string;
@@ -72,6 +73,8 @@ export const saveSoloServer = (url: string, key: string) => {
 
 /** TPE utilisé par CETTE caisse pour les paiements par carte ('' = encaissement manuel comme avant) */
 export const getSelectedReader = (): { id: string; name: string } | null => {
+  // Le compte SumUp du restaurant est celui du Magasin 1 : la caisse d'un autre magasin ne débite jamais dessus
+  if (magasinDeCaisse(restaurantId()) > 1) return null;
   const id = getSetting(KEYS.reader);
   return id ? { id, name: getSetting(KEYS.readerName) || 'TPE' } : null;
 };
@@ -95,6 +98,7 @@ const call = async <T,>(action: string, payload: Record<string, unknown> = {}, t
   const key = getSoloPosKey();
   const resto = restaurantId();
   if (!resto) throw new SoloError('Caisse non reliée à un restaurant.');
+  if (magasinDeCaisse(resto) > 1) throw new SoloError('Pas de compte SumUp pour ce magasin.');
 
   // Preuve que la demande vient d'un appareil de ce restaurant (sans badge : rien n'est envoyé en plus)
   const badge = await deviceToken().catch(() => null);
