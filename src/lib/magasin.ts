@@ -83,7 +83,7 @@ export const useMagasins = (resto: string | null) => {
   return { liste, numero: magasinDeCaisse(resto), aChoisir: !!resto && resteAChoisir(resto, liste) };
 };
 
-/** « Burger House · Magasin 2 » sur les tickets et le Z ; le nom seul sans stand */
+/** « Burger House · Magasin 2 » en haut de la caisse et sur le Z, jamais sur le ticket du client ; le nom seul sans stand */
 export const nomDuMagasin = (resto: string | null | undefined, nom: string, numero?: number | null): string => {
   const m = resto ? connus(resto)?.find((x) => x.numero === (numero || lireNumero(resto))) : null;
   return m ? `${nom} · ${m.nom}` : nom;

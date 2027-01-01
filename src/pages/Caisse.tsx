@@ -1109,7 +1109,6 @@ const Caisse = () => {
   // Stand (deux restaurants, une borne) : les commandes borne non payées de l'autre restaurant comptent aussi.
   // Hors stand : liste vide, le compteur fonctionne exactement comme avant.
   const standInfo = useStand(restoRendu);
-  const infosTicket = { ...restaurantInfo, name: nomDuMagasin(restoRendu, restaurantInfo.name) };
   const standPartnersKey = standInfo ? standPartnerIds(restoRendu).join(',') : '';
   useEffect(() => {
     const restoId = getActiveRestaurantId() || RESTAURANT_ID;
@@ -2075,7 +2074,7 @@ const Caisse = () => {
       const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
       let receiptPrint: Promise<void> = Promise.resolve();
       if (getSecureSetting('auto_print_receipt', 'true') !== 'false') {
-        receiptPrint = generateAndPrintReceipt(infosTicket, number, orderType, fields.payment_method, savedLines, subtotal, activeDeliveryFee, newCents / 100, fields.cash_amount, effectiveClient, optionGroupMapping);
+        receiptPrint = generateAndPrintReceipt(restaurantInfo, number, orderType, fields.payment_method, savedLines, subtotal, activeDeliveryFee, newCents / 100, fields.cash_amount, effectiveClient, optionGroupMapping);
       }
       if (isKitchenTicketEnabled && kitchenDelta) {
         receiptPrint.finally(() => setTimeout(() => { printKitchenDelta(number, comment || '', effectiveClient?.name || '', kitchenDelta); }, 500));
@@ -2560,7 +2559,7 @@ const Caisse = () => {
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
           if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
-            receiptPrint = generateAndPrintReceipt(infosTicket, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+            receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
           
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -2699,7 +2698,7 @@ const Caisse = () => {
           && (await avecDelai(claimTickets(loadedOrderId), 6000).catch(() => 'error')) === 'taken';
         const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
         if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
-          receiptPrint = generateAndPrintReceipt(infosTicket, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+          receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
         }
         
         const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -2762,7 +2761,7 @@ const Caisse = () => {
           const loadedTicketsOut = !!loadedOrderId && !loadedOrderFromCaisseRef.current && loadedKitchenPrintedRef.current;
           const isAutoPrintReceiptEnabled = getSecureSetting('auto_print_receipt', 'true') !== 'false';
           if (isAutoPrintReceiptEnabled && !isOffered && !(loadedTicketsOut && loadedUnchangedForReceipt(!!discount && !discount.reprise))) {
-            receiptPrint = generateAndPrintReceipt(infosTicket, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
+            receiptPrint = generateAndPrintReceipt(restaurantInfo, targetOrderNumber, orderType, cleanPaymentMethod, receiptItems, subtotal, activeDeliveryFee, recordedTotal, cashAmount, effectiveClient, optionGroupMapping);
           }
 
           const isKitchenTicketEnabled = getSecureSetting('print_kitchen_ticket', 'true') !== 'false';
@@ -2881,7 +2880,7 @@ const Caisse = () => {
           const note = deliveryPayNote(deliveryPay, dueTotal);
           const baseComment = orderPayload.comment ? `${orderPayload.comment} | ` : '';
           receiptPrint = generateAndPrintReceipt(
-            infosTicket, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
+            restaurantInfo, targetOrderNumber, orderType, 'A REGLER AU LIVREUR',
             reductionTicket ? [...cartState.items, { name: `REMISE ${reductionTicket.label}`, quantity: 1, price: -reductionTicket.amount, isSolo: false }] : cartState.items,
             subtotal, activeDeliveryFee, dueTotal, 0,
             { ...(effectiveClient || {}), comment: `${baseComment}${note}` }, optionGroupMapping

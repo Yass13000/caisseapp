@@ -90,9 +90,7 @@ const myRestoId = (): string =>
   || RESTAURANT_ID;
 
 /** Stand : la vente appartient à la société qui encaisse, son ticket client porte donc son nom. Hors stand : rien. */
-const vendeur = (order: any): { restaurant_id?: string; magasin: number } => ({
-  ...(isPartnerOrder(myRestoId(), order) ? { restaurant_id: myRestoId() } : {}), magasin: magasinDeCaisse(myRestoId()),
-});
+const vendeur = (order: any): { restaurant_id?: string } => (isPartnerOrder(myRestoId(), order) ? { restaurant_id: myRestoId() } : {});
 
 const OrderTrackerModal = ({ onClose, onLoadOrder, restaurantName = "VOTRE RESTAURANT" }: OrderTrackerModalProps) => {
   const [orders, setOrders] = useState<any[]>([]);
